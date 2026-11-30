@@ -6,6 +6,8 @@
 #[expect(
 	non_snake_case,
 	non_camel_case_types,
+	missing_debug_implementations,
+	trivial_numeric_casts,
 	clippy::upper_case_acronyms,
 	clippy::missing_transmute_annotations
 )]
@@ -139,7 +141,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows_core::{PCSTR, implement};
 
 /// Shared state exposed to the test for assertion after plugin calls.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FakeChannelState {
 	pub writes: Mutex<Vec<Vec<u8>>>,
 	pub closed: AtomicBool,
@@ -159,6 +161,7 @@ impl FakeChannelState {
 
 /// Fake `IWTSVirtualChannel` that captures every `Write` payload and
 /// records `Close` — no real RDS session involved.
+#[derive(Debug)]
 #[implement(IWTSVirtualChannel)]
 pub struct FakeVirtualChannel {
 	pub state: Arc<FakeChannelState>,
@@ -196,6 +199,7 @@ impl IWTSVirtualChannel_Impl for FakeVirtualChannel_Impl {
 
 /// Stub listener — the plugin never calls `GetConfiguration` in our tests,
 /// but the interface requires an impl.
+#[derive(Debug)]
 #[implement(IWTSListener)]
 pub struct FakeListener;
 
@@ -210,7 +214,7 @@ pub enum MgrEvent {
 	CreateListener { name: String },
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FakeMgrState {
 	pub events: Mutex<Vec<MgrEvent>>,
 	pub listeners: Mutex<Vec<(String, IWTSListenerCallback)>>,
@@ -218,6 +222,7 @@ pub struct FakeMgrState {
 
 /// Fake `IWTSVirtualChannelManager` that records `CreateListener` calls so
 /// tests can later retrieve the callbacks and drive `OnNewChannelConnection`.
+#[derive(Debug)]
 #[implement(IWTSVirtualChannelManager)]
 pub struct FakeChannelMgr {
 	pub state: Arc<FakeMgrState>,

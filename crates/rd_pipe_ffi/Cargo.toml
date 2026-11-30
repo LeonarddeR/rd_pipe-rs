@@ -54,3 +54,6 @@ libloading = { workspace = true, features = ["std"] }
 parking_lot.workspace = true
 serial_test = { workspace = true, features = ["logging", "async"] }
 tempfile = { workspace = true, features = ["getrandom"] }
+
+[lints]
+workspace = true

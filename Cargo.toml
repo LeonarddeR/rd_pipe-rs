@@ -46,3 +46,11 @@ codegen-units = 1
 opt-level = "s"
 strip = "debuginfo"
 panic = "abort"
+
+[workspace.lints.rust]
+ambiguous_negative_literals = "warn"
+missing_debug_implementations = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"

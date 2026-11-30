@@ -21,6 +21,7 @@
 #[expect(
 	non_snake_case,
 	non_camel_case_types,
+	missing_debug_implementations,
 	clippy::upper_case_acronyms,
 	clippy::missing_transmute_annotations
 )]
