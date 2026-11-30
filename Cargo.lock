@@ -258,13 +258,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rd_pipe_bindgen"
-version = "0.0.0"
-dependencies = [
- "windows-bindgen",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -550,18 +543,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
-name = "windows-bindgen"
-version = "0.100.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6bb7c22ca81c6dc1554fd328c12697b4b0ad5c45081df2c3c9a3f89cc467da2"
-dependencies = [
- "proc-macro2",
- "quote",
- "windows-default",
- "windows-metadata",
-]
-
-[[package]]
 name = "windows-core"
 version = "0.100.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -573,11 +554,6 @@ dependencies = [
  "windows-result",
  "windows-strings",
 ]
-
-[[package]]
-name = "windows-default"
-version = "0.100.0"
-source = "git+https://github.com/microsoft/windows-rs?rev=cad85f9e122b8236f3619ab67b88a1e7242dcb7d#cad85f9e122b8236f3619ab67b88a1e7242dcb7d"
 
 [[package]]
 name = "windows-implement"
@@ -612,12 +588,6 @@ name = "windows-link"
 version = "0.100.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
-
-[[package]]
-name = "windows-metadata"
-version = "0.100.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d3a758dc1da4ae61aa7f93afbb505d564c72dd6431e513ed581377857896a72"
 
 [[package]]
 name = "windows-registry"

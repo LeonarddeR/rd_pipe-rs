@@ -1,2 +1,2 @@
 [alias]
-bindgen = "run --release -p rd_pipe_bindgen"
+bindgen = "run --release --manifest-path crates/rd_pipe_bindgen/Cargo.toml"

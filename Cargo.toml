@@ -14,7 +14,7 @@
 
 [workspace]
 members = ["crates/*"]
-default-members = ["crates/rd_pipe"]
+exclude = ["crates/rd_pipe_bindgen"]
 resolver = "3"
 
 [workspace.package]
@@ -33,7 +33,6 @@ tempfile = { version = "3", default-features = false }
 tracing = { version = "0.1.44", default-features = false }
 tracing-appender = { version = "0.2.5", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
-windows-bindgen = { version = "0.100.0", default-features = false }
 windows-core = { version = "0.100.0", default-features = false }
 windows-registry = { version = "0.100.0", default-features = false }
 
@@ -43,7 +42,3 @@ codegen-units = 1
 opt-level = "s"
 strip = "debuginfo"
 panic = "abort"
-
-# Drop this table once a published windows-default contains `IWTSVirtualChannel`.
-[patch.crates-io]
-windows-default = { git = "https://github.com/microsoft/windows-rs", rev = "cad85f9e122b8236f3619ab67b88a1e7242dcb7d" }
