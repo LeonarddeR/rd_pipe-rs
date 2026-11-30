@@ -33,7 +33,7 @@ Unit tests cover the following modules. The registry writes in `crates/rd_pipe_c
 
 **`crates/rd_pipe_core/tests/bridge.rs`** drives a `Bridge` with an in-memory channel writer and a real named-pipe client: `send` without a client reports `is_not_connected()`; data flows both ways, with XON on connect and XOFF on client disconnect.
 
-**`crates/rd_pipe_core/tests/bridge_mock.rs`** drives a `Bridge::new_mocked` bridge through `MockCtrl`, behind the `test-util` feature. It injects the failures a real pipe rarely shows: a failed client connect is retried, a short or failed write disconnects the client and the next client is accepted, and a failed read writes XOFF. The `mock` module's unit tests check that the mocked pipe acts like a named pipe: data a client writes before it is accepted survives the accept, a client that closed before it is accepted fails the accept with `ERROR_NO_DATA`, and a bridge disconnect discards data the client has not read. A client still waiting to be accepted keeps its state across a bridge disconnect. When the instance closes, the connection ends, and the client can still read data already sent to it. Run them with `cargo test --all-features`.
+**`crates/rd_pipe_core/tests/bridge_mock.rs`** drives a `Bridge::new_mocked` bridge through `MockCtrl`, behind the `test-util` feature. It injects the failures a real pipe rarely shows: a failed client connect is retried, a short or failed write disconnects the client and the next client is accepted, and a failed read writes XOFF. Closing the bridge with a client connected writes no XOFF, because the channel is already closed. The `mock` module's unit tests check that the mocked pipe acts like a named pipe: data a client writes before it is accepted survives the accept, a client that closed before it is accepted fails the accept with `ERROR_NO_DATA`, and a bridge disconnect discards data the client has not read. A client still waiting to be accepted keeps its state across a bridge disconnect. When the instance closes, the connection ends, and the client can still read data already sent to it. Run them with `cargo test --all-features`.
 
 ### 7. DLL Integration Tests (`crates/rd_pipe_ffi/tests/`)
 
@@ -257,7 +257,7 @@ Current test coverage by module:
 **Total**: 17 unit tests + 29 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
 - `crates/rd_pipe_core/tests/bridge.rs`: 2 integration tests (no client, data both ways with flow control)
-- `crates/rd_pipe_core/tests/bridge_mock.rs`: 4 integration tests (connect retry, short write, write failure, read failure)
+- `crates/rd_pipe_core/tests/bridge_mock.rs`: 5 integration tests (connect retry, short write, write failure, read failure, close)
 - `crates/rd_pipe_ffi/tests/dll_smoke.rs`: 5 integration tests (DLL load, exports, bad CLSID/IID, FakeVirtualChannel smoke, HkcuOverride smoke)
 - `crates/rd_pipe_ffi/tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
 

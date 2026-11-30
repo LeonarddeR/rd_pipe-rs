@@ -662,7 +662,6 @@ fn run_pipe_pump<W, F>(
 				}
 				PipeIo::Shutdown => {
 					event!(name: "pump.read.shutdown", Level::TRACE, "shutdown inside pipe read loop");
-					let _ = write_flow_control(&mut channel, MSG_XOFF);
 					break;
 				}
 				PipeIo::Failed(e) => {

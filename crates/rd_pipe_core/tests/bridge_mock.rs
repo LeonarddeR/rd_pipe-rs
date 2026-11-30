@@ -66,3 +66,14 @@ fn read_error_writes_xoff() {
 	assert!(wait_until(|| sink.bytes() == [XON, XOFF]), "no XOFF, got {:?}", sink.bytes());
 	assert!(wait_until(|| !ctrl.is_connected()), "client still connected");
 }
+
+#[test]
+fn close_with_a_client_writes_no_xoff() {
+	let (bridge, ctrl, sink) = mocked_bridge();
+	ctrl.connect();
+	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
+
+	bridge.close();
+	assert!(wait_until(|| !ctrl.is_connected()), "pipe instance still open");
+	assert_eq!(sink.bytes(), [XON]);
+}
