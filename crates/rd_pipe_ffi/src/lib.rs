@@ -47,7 +47,9 @@ use core::{ffi::c_void, str::FromStr};
 use rd_pipe_core::registration::{self, Flags};
 use rd_pipe_core::{CLSID, config};
 use std::panic;
+use std::sync::Once;
 use tracing::{Level, event, instrument};
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use windows_core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, PWSTR};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
@@ -60,55 +62,54 @@ fn log_level() -> tracing::Level {
 	tracing::Level::from_str(&level.to_string()).unwrap_or(tracing::Level::WARN)
 }
 
+/// Sets up file logging and the panic hook, once per process.
+///
+/// Logging stays off if the log file cannot be opened.
+fn init_logging() {
+	static INIT: Once = Once::new();
+	INIT.call_once(|| {
+		let Ok(file_appender) = RollingFileAppender::builder()
+			.rotation(Rotation::NEVER)
+			.filename_prefix("RdPipe.log")
+			.build(std::env::temp_dir())
+		else {
+			return;
+		};
+		let log_level = log_level();
+		let _ = tracing_subscriber::fmt()
+			.compact()
+			.with_writer(file_appender)
+			.with_ansi(false)
+			.with_max_level(log_level)
+			.try_init();
+		panic::set_hook(Box::new(|info| {
+			let location = info.location();
+			event!(
+				name: "dll.panic.caught",
+				Level::ERROR,
+				exception.message = ?info.payload_as_str().unwrap_or("non-string panic payload"),
+				code.filepath = location.map(|l| display(l.file())),
+				code.lineno = location.map(panic::Location::line),
+				"panic: {{exception.message}}"
+			);
+		}));
+		event!(
+			name: "dll.logging.ready",
+			Level::TRACE,
+			host.arch = std::env::consts::ARCH,
+			logging.level = %log_level,
+			"logging at level {{logging.level}} on {{host.arch}}"
+		);
+	});
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_void) -> BOOL {
 	match reason.cast_signed() {
 		DLL_PROCESS_ATTACH => {
-			// Set up logging
-			let file_appender =
-				tracing_appender::rolling::never(std::env::temp_dir(), "RdPipe.log");
-			let log_level = log_level();
-			// A failed init leaves logging off.
-			let _ = tracing_subscriber::fmt()
-				.compact()
-				.with_writer(file_appender)
-				.with_ansi(false)
-				.with_max_level(log_level)
-				.try_init();
-			panic::set_hook(Box::new(|info| {
-				let location = info.location();
-				event!(
-					name: "dll.panic.caught",
-					Level::ERROR,
-					exception.message = ?info.payload_as_str().unwrap_or("non-string panic payload"),
-					code.filepath = location.map(|l| display(l.file())),
-					code.lineno = location.map(panic::Location::line),
-					"panic: {{exception.message}}"
-				);
-			}));
-			event!(
-				name: "dll.process.attach",
-				Level::TRACE,
-				host.arch = std::env::consts::ARCH,
-				logging.level = %log_level,
-				"DLL_PROCESS_ATTACH on {{host.arch}}, logging at level {{logging.level}}"
-			);
 			// SAFETY: `hinst` is this DLL's module handle, passed in by the loader.
-			match unsafe { DisableThreadLibraryCalls(hinst) }.ok() {
-				Ok(()) => event!(
-					name: "dll.thread_calls.disabled",
-					Level::TRACE,
-					"disabled thread library calls"
-				),
-				Err(e) => {
-					event!(
-						name: "dll.thread_calls.failure",
-						Level::ERROR,
-						error.message = %e,
-						"disabling thread library calls failed: {{error.message}}"
-					);
-					return false.into();
-				}
+			if unsafe { DisableThreadLibraryCalls(hinst) }.ok().is_err() {
+				return false.into();
 			}
 		}
 		DLL_PROCESS_DETACH => {
@@ -128,6 +129,7 @@ pub unsafe extern "system" fn DllGetClassObject(
 	riid: *const GUID,
 	ppv: *mut *mut c_void,
 ) -> HRESULT {
+	init_logging();
 	event!(name: "dll.get_class_object.start", Level::DEBUG, "DllGetClassObject called");
 	if !ppv.is_null() {
 		// SAFETY: `ppv` is non-null and writable, per the `DllGetClassObject` contract.
@@ -232,6 +234,7 @@ fn module_path() -> windows_core::Result<String> {
 #[unsafe(no_mangle)]
 #[instrument]
 pub extern "system" fn DllInstall(install: BOOL, cmd_line: PCWSTR) -> HRESULT {
+	init_logging();
 	let install = install.as_bool();
 	event!(name: "install.run.start", Level::DEBUG, "DllInstall called");
 	if cmd_line.is_null() {

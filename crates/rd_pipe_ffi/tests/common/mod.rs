@@ -308,10 +308,8 @@ pub struct DllHandle {
 
 impl DllHandle {
 	/// Returns a process-global handle to the loaded DLL. First call loads
-	/// the DLL; subsequent calls return the same reference. This guarantees
-	/// `DllMain(DLL_PROCESS_ATTACH)` runs exactly once (so
-	/// `tracing_subscriber::fmt().init()` doesn't panic on re-init) and
-	/// avoids per-test handle leaks.
+	/// the DLL; subsequent calls return the same reference, so
+	/// `DllMain(DLL_PROCESS_ATTACH)` runs once and no handle leaks per test.
 	pub fn load() -> &'static DllHandle {
 		static HANDLE: std::sync::OnceLock<DllHandle> = std::sync::OnceLock::new();
 		HANDLE.get_or_init(|| {

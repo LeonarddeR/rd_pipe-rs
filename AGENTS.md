@@ -82,7 +82,7 @@ Logging follows M-LOG-STRUCTURED: every event is an `event!` with `name: "<compo
 
 ## Architecture
 
-Entry points live in `crates/rd_pipe_ffi/src/lib.rs`: `DllMain` (init tracing), `DllGetClassObject` (hand out `ClassFactory`), `DllInstall` (registry setup through `rd_pipe_core::registration`). `rd_pipe_ffi` only translates between COM and `rd_pipe_core`; the pipe logic lives in `rd_pipe_core`'s `Bridge`. No async runtime — all pipe IO is overlapped Win32 on dedicated `std::thread`s.
+Entry points live in `crates/rd_pipe_ffi/src/lib.rs`: `DllMain` (disables thread library calls), `DllGetClassObject` (hand out `ClassFactory`), `DllInstall` (registry setup through `rd_pipe_core::registration`). `rd_pipe_ffi` only translates between COM and `rd_pipe_core`; the pipe logic lives in `rd_pipe_core`'s `Bridge`. No async runtime — all pipe IO is overlapped Win32 on dedicated `std::thread`s.
 
 Call flow inside an RDS client:
 
