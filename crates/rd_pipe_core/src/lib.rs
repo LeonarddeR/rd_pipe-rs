@@ -56,6 +56,8 @@ mod bindings;
 mod bridge;
 pub mod config;
 mod error;
+#[cfg(feature = "test-util")]
+mod mock;
 mod overlapped;
 pub mod registration;
 mod security;
@@ -64,6 +66,9 @@ mod security;
 pub use bridge::{Bridge, pipe_name};
 #[doc(inline)]
 pub use error::Error;
+#[cfg(feature = "test-util")]
+#[doc(inline)]
+pub use mock::MockCtrl;
 
 /// Class identifier of the plugin's COM class, `{D1F74DC7-9FDE-45BE-9251-FA72D4064DA3}`.
 pub const CLSID: u128 = 0xD1F7_4DC7_9FDE_45BE_9251_FA72_D406_4DA3;

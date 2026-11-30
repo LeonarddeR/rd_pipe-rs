@@ -32,6 +32,8 @@ Unit tests cover the following modules. The registry writes in `crates/rd_pipe_c
 
 **`crates/rd_pipe_core/tests/bridge.rs`** drives a `Bridge` with an in-memory channel writer and a real named-pipe client: `send` without a client reports `is_not_connected()`; data flows both ways, with XON on connect and XOFF on client disconnect.
 
+**`crates/rd_pipe_core/tests/bridge_mock.rs`** drives a `Bridge::new_mocked` bridge through `MockCtrl`, behind the `test-util` feature. It injects the failures a real pipe rarely shows: a failed client connect is retried, a short or failed write disconnects the client and the next client is accepted, and a failed read writes XOFF. Run it with `cargo test --all-features`.
+
 ### 7. DLL Integration Tests (`crates/rd_pipe_ffi/tests/`)
 
 The `crates/rd_pipe_ffi/tests/` directory holds Cargo integration tests that load the built
@@ -84,8 +86,10 @@ The crate and its tests only build on Windows with the MSVC toolchain: `windows-
 
 ### Run All Tests
 ```bash
-cargo test
+cargo test --all-features
 ```
+
+`--all-features` turns on `rd_pipe_core`'s `test-util` feature, which the mocked-pipe tests need.
 
 CI uses [`cargo-nextest`](https://nexte.st/) for structured JUnit output and
 parallel execution. To match CI locally:
@@ -93,7 +97,7 @@ parallel execution. To match CI locally:
 ```bash
 cargo install cargo-nextest --locked
 cargo build --target x86_64-pc-windows-msvc
-cargo nextest run --target x86_64-pc-windows-msvc --profile ci
+cargo nextest run --target x86_64-pc-windows-msvc --profile ci --all-features
 ```
 
 This emits `target/nextest/ci/junit.xml` consumed by the CI report step.
@@ -249,9 +253,10 @@ Current test coverage by module:
 - `registration.rs`: unit tests (flag parsing)
 - `class_factory.rs`: unit tests (LockServer)
 
-**Total**: 16 unit tests + 25 integration tests covering core functionality and end-to-end COM/pipe lifecycle
+**Total**: 16 unit tests + 29 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
 - `crates/rd_pipe_core/tests/bridge.rs`: 2 integration tests (no client, data both ways with flow control)
+- `crates/rd_pipe_core/tests/bridge_mock.rs`: 4 integration tests (connect retry, short write, write failure, read failure)
 - `crates/rd_pipe_ffi/tests/dll_smoke.rs`: 5 integration tests (DLL load, exports, bad CLSID/IID, FakeVirtualChannel smoke, HkcuOverride smoke)
 - `crates/rd_pipe_ffi/tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
 

@@ -115,7 +115,7 @@ jobs:
       - name: Run tests
         env:
           RD_PIPE_DLL_PATH: ${{ github.workspace }}/dll/rd_pipe.dll
-        run: cargo nextest run --target ${{ matrix.target }} --profile ci
+        run: cargo nextest run --target ${{ matrix.target }} --profile ci --all-features
 
       - name: Publish test report
         uses: mikepenz/action-junit-report@v6
