@@ -439,11 +439,10 @@ pub fn trigger_new_channel(
 
 	// SAFETY: every argument is valid for the duration of the call.
 	unsafe {
-		listener_cb
-			.OnNewChannelConnection(channel, &bstr, &raw mut accept, &raw mut chan_cb)
-			.ok()
-			.expect("OnNewChannelConnection failed");
-	};
+		listener_cb.OnNewChannelConnection(channel, &bstr, &raw mut accept, &raw mut chan_cb)
+	}
+	.ok()
+	.expect("OnNewChannelConnection failed");
 	assert!(accept.as_bool(), "plugin refused channel");
 	chan_cb.expect("plugin did not return a channel callback")
 }

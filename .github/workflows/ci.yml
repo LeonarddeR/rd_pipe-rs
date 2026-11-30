@@ -63,9 +63,12 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+          targets: i686-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: cargo clippy (x86)
+        run: cargo clippy --workspace --all-targets --all-features --locked --target i686-pc-windows-msvc -- -D warnings
 
   hack:
     name: Check feature combinations
@@ -86,7 +89,6 @@ jobs:
         run: cargo hack check --workspace --feature-powerset --all-targets --locked
 
   udeps:
-    # Nightly-only tool; reported, but not part of all-checks-pass.
     name: Check unused dependencies
     runs-on: windows-2025-vs2026
     steps:

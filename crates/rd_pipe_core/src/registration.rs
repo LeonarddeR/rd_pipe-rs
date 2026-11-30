@@ -240,7 +240,7 @@ pub fn add_citrix(parent_key: &Key) -> Result<(), Error> {
 	let t = Transaction::new()?;
 	trace_open_key(&CTX_MODULES_FOLDER);
 	let modules_key = parent_key.options().read().transaction(&t).open(CTX_MODULES_FOLDER)?;
-	let key_name = format!("DVCPlugin_{}", RD_PIPE_PLUGIN_NAME);
+	let key_name = format!("DVCPlugin_{RD_PIPE_PLUGIN_NAME}");
 	trace_create_key(&key_name);
 	let key = modules_key.options().read().write().create().transaction(&t).open(key_name)?;
 	trace_set_value("DvcNames");
@@ -308,7 +308,7 @@ pub fn remove_citrix(parent_key: &Key) -> Result<(), Error> {
 		trace_set_value(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME);
 		key.set_string(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME, plugins_list.join(","))?;
 	}
-	let key_name = format!("DVCPlugin_{}", RD_PIPE_PLUGIN_NAME);
+	let key_name = format!("DVCPlugin_{RD_PIPE_PLUGIN_NAME}");
 	trace_remove_tree(&key_name);
 	modules_key.remove_tree(key_name)?;
 	event!(name: "registration.transaction.commit", Level::TRACE, "committing registry transaction");

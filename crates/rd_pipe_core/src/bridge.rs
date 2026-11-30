@@ -595,18 +595,17 @@ fn run_pipe_pump<W, F>(
 		let (sender, receiver) = mpsc::channel();
 		let queued_bytes = Arc::new(AtomicUsize::new(0));
 		let queued_chunks = Arc::new(AtomicUsize::new(0));
-		{
-			let mut slot = writer_slot.lock();
-			if shutdown.is_signalled() {
-				event!(name: "pump.writer_register.shutdown", Level::TRACE, "shutdown before writer registration");
-				break;
-			}
-			*slot = Some(WriterQueue {
-				sender,
-				queued_bytes: Arc::clone(&queued_bytes),
-				queued_chunks: Arc::clone(&queued_chunks),
-			});
-		};
+		let mut slot = writer_slot.lock();
+		if shutdown.is_signalled() {
+			event!(name: "pump.writer_register.shutdown", Level::TRACE, "shutdown before writer registration");
+			break;
+		}
+		*slot = Some(WriterQueue {
+			sender,
+			queued_bytes: Arc::clone(&queued_bytes),
+			queued_chunks: Arc::clone(&queued_chunks),
+		});
+		drop(slot);
 		let writer_thread = {
 			let writer_pipe = Arc::clone(&pipe);
 			let kill = Arc::clone(&writer_kill);
