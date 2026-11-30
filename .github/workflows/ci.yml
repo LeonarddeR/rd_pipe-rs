@@ -54,7 +54,7 @@ jobs:
 
   clippy:
     name: Clippy
-    runs-on: windows-2025-vs2026
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -72,7 +72,7 @@ jobs:
 
   hack:
     name: Check feature combinations
-    runs-on: windows-2025-vs2026
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -90,7 +90,7 @@ jobs:
 
   udeps:
     name: Check unused dependencies
-    runs-on: windows-2025-vs2026
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -119,11 +119,11 @@ jobs:
         include:
           - name: x86
             target: i686-pc-windows-msvc
-            runner: windows-2025-vs2026
+            runner: windows-latest
             artifact: rd_pipe-x86
           - name: x64
             target: x86_64-pc-windows-msvc
-            runner: windows-2025-vs2026
+            runner: windows-latest
             artifact: rd_pipe-x64
           - name: arm64
             target: aarch64-pc-windows-msvc
@@ -184,7 +184,7 @@ jobs:
 
   build:
     name: Build
-    runs-on: windows-2025-vs2026
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
@@ -225,7 +225,7 @@ jobs:
   build-arm64x:
     name: Build ARM64X merged DLL
     needs: build
-    runs-on: windows-2025-vs2026
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
 

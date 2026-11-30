@@ -216,8 +216,8 @@ covering all shipped binaries:
 
 | Name | Runner | Test target | DLL artifact |
 |------|--------|-------------|--------------|
-| `x86` | windows-2025 | i686-pc-windows-msvc | rd_pipe-x86 |
-| `x64` | windows-2025 | x86_64-pc-windows-msvc | rd_pipe-x64 |
+| `x86` | windows-latest | i686-pc-windows-msvc | rd_pipe-x86 |
+| `x64` | windows-latest | x86_64-pc-windows-msvc | rd_pipe-x64 |
 | `arm64` | windows-11-arm | aarch64-pc-windows-msvc | rd_pipe-arm64 |
 | `arm64ec` | windows-11-arm | arm64ec-pc-windows-msvc | rd_pipe-arm64ec |
 | `arm64x-on-arm64` | windows-11-arm | aarch64-pc-windows-msvc | rd_pipe-arm64x |
