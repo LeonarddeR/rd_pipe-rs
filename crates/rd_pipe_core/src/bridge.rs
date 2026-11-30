@@ -74,7 +74,7 @@ fn join_writer(writer_thread: thread::JoinHandle<()>) -> bool {
 	};
 	event!(
 		name: "pump.writer.panic", Level::ERROR,
-		exception.message = %panic_message(&*e),
+		exception.message = ?panic_message(&*e),
 		"pipe writer thread panicked: {{exception.message}}"
 	);
 	true
@@ -374,10 +374,19 @@ impl Bridge {
 			return Ok(());
 		}
 		let chunk = data.to_vec();
-		event!(name: "bridge.send.queue", Level::TRACE, pipe.bytes = chunk.len(), "queueing {{pipe.bytes}} bytes for pipe");
+		event!(
+			name: "bridge.send.queue", Level::TRACE,
+			pipe.name = %self.name,
+			pipe.bytes = chunk.len(),
+			"queueing {{pipe.bytes}} bytes for pipe {{pipe.name}}"
+		);
 		let mut writer_lock = self.writer_slot.lock();
 		let Some(queue) = writer_lock.as_ref() else {
-			event!(name: "bridge.send.not_connected", Level::TRACE, "data received without a connected pipe client");
+			event!(
+				name: "bridge.send.not_connected", Level::TRACE,
+				pipe.name = %self.name,
+				"data for pipe {{pipe.name}} received without a connected client"
+			);
 			return Err(Error::not_connected());
 		};
 		let backlog_bytes = queue.queued_bytes.load(Ordering::Relaxed);
@@ -776,6 +785,27 @@ mod tests {
 		let mut got = [0u8; 4];
 		client.read_exact(&mut got).expect("client read");
 		assert_eq!(&got, b"pong");
+	}
+
+	#[test]
+	fn send_events_name_the_pipe() {
+		let pipe = crate::pipe_name("send_events", std::process::id() as usize);
+		let bridge = Bridge::new(&pipe, || Ok(std::io::sink())).expect("bridge");
+		let logs = crate::test_log::capture_logs(|| {
+			bridge.send(b"x").expect_err("no client is connected");
+		});
+		assert_eq!(logs.lines().count(), 2, "unexpected events:\n{logs}");
+		assert!(
+			logs.lines().all(|line| line.contains(&pipe)),
+			"event without the pipe name:\n{logs}"
+		);
+	}
+
+	#[test]
+	fn writer_panic_logs_on_one_line() {
+		let writer = thread::spawn(|| panic!("first line\nsecond line"));
+		let logs = crate::test_log::capture_logs(|| assert!(join_writer(writer)));
+		assert_eq!(logs.lines().count(), 1, "panic record split across lines:\n{logs}");
 	}
 
 	#[test]

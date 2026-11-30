@@ -76,7 +76,7 @@ Uninstall: `regsvr32 /u /i:"<flags>"`. `rd_pipe_core::registration::Flags::parse
 
 Log level read from `HKCU\...\CLSID\{...}\LogLevel` (fallback HKLM) via `rd_pipe_core::config::log_level`, values 1–5 → tracing `Level`. Logs written to `%TEMP%\RdPipe.log`.
 
-Logging follows M-LOG-STRUCTURED: every event is an `event!` with `name: "<component>.<operation>.<state>"`, named fields (OpenTelemetry names such as `error.message`, `file.name` and `host.arch` where one exists) and a `{{field}}` message template. Use `event!`, not `trace!`/`debug!`: the level macros reject `name:` combined with dotted field names. The fmt subscriber drops fields whose names start with `log.` (its `tracing-log` feature), so no field uses that prefix. SIDs, the pipe SDDL and full DLL paths are never logged; the `logon_sid_stays_out_of_logs` test in `rd_pipe_core`'s `security` module guards the SID.
+Logging follows M-LOG-STRUCTURED: every event is an `event!` with `name: "<component>.<operation>.<state>"`, named fields (OpenTelemetry names such as `error.message`, `file.name` and `host.arch` where one exists) and a `{{field}}` message template. Use `event!`, not `trace!`/`debug!`: the level macros reject `name:` combined with dotted field names. The fmt subscriber drops fields whose names start with `log.` (its `tracing-log` feature), so no field uses that prefix. Panic messages are logged with `?`, so a multi-line message stays on one line. SIDs, the pipe SDDL and full DLL paths are never logged; the `logon_sid_stays_out_of_logs` test in `rd_pipe_core`'s `security` module guards the SID.
 
 ## Architecture
 

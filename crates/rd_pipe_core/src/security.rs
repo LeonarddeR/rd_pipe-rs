@@ -130,37 +130,7 @@ pub(crate) fn logon_sid() -> Result<String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use std::io::{self, Write};
-	use std::sync::{Arc, Mutex};
-
-	/// Runs `f` with every TRACE event formatted into the returned string.
-	fn capture_logs(f: impl FnOnce()) -> String {
-		#[derive(Clone, Default)]
-		struct Buffer(Arc<Mutex<Vec<u8>>>);
-
-		impl Write for Buffer {
-			fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-				self.0.lock().unwrap().extend_from_slice(buf);
-				Ok(buf.len())
-			}
-
-			fn flush(&mut self) -> io::Result<()> {
-				Ok(())
-			}
-		}
-
-		let buffer = Buffer::default();
-		let subscriber = tracing_subscriber::fmt()
-			.with_max_level(tracing::Level::TRACE)
-			.with_ansi(false)
-			.with_writer({
-				let buffer = buffer.clone();
-				move || buffer.clone()
-			})
-			.finish();
-		tracing::subscriber::with_default(subscriber, f);
-		String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap()
-	}
+	use crate::test_log::capture_logs;
 
 	#[test]
 	fn logon_sid_stays_out_of_logs() {

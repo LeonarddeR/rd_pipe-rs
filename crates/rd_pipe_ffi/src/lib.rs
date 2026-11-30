@@ -71,7 +71,7 @@ pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_vo
 				event!(
 					name: "dll.panic.caught",
 					Level::ERROR,
-					exception.message = %info.payload_as_str().unwrap_or("non-string panic payload"),
+					exception.message = ?info.payload_as_str().unwrap_or("non-string panic payload"),
 					code.filepath = location.map(|l| display(l.file())),
 					code.lineno = location.map(panic::Location::line),
 					"panic: {{exception.message}}"
