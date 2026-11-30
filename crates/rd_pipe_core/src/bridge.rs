@@ -365,6 +365,7 @@ fn run_pipe_pump<W, F>(
 		}
 	};
 	let _ = ready.send(Ok(()));
+	drop(ready);
 	let mut buf = vec![0u8; PIPE_BUFFER_SIZE as usize];
 	while !shutdown.is_signalled() {
 		trace!("Initiate connection to pipe client");

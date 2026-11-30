@@ -83,9 +83,14 @@ impl Flags {
 	}
 }
 
+/// Returns the plugin's CLSID in braces, as the registry stores it.
+fn clsid_braced() -> String {
+	format!("{{{:?}}}", GUID::from_u128(CLSID))
+}
+
 /// Returns the plugin's class key path, relative to a registry root.
 pub(crate) fn clsid_key() -> String {
-	format!(r"{}\{{{:?}}}", COM_CLS_FOLDER, GUID::from_u128(CLSID))
+	format!(r"{COM_CLS_FOLDER}\{}", clsid_braced())
 }
 
 /// Registers the COM in-process server at `dll_path` with its channel names.
@@ -126,7 +131,7 @@ pub fn add_inproc_server(
 ///
 /// Returns an error if the class key cannot be opened or removed.
 pub fn remove_inproc_server(parent_key: &Key) -> Result<(), Error> {
-	delete_key(parent_key, COM_CLS_FOLDER, &format!("{{{:?}}}", GUID::from_u128(CLSID)))
+	delete_key(parent_key, COM_CLS_FOLDER, &clsid_braced())
 }
 
 /// Registers the plugin as a Remote Desktop client add-in.
@@ -144,7 +149,7 @@ pub fn add_msts(parent_key: &Key) -> Result<(), Error> {
 	trace!("Creating {}", &key_path);
 	let key = parent_key.options().write().create().transaction(&t).open(&key_path)?;
 	trace!("Setting value {}", TS_ADD_IN_NAME_VALUE_NAME);
-	key.set_string(TS_ADD_IN_NAME_VALUE_NAME, format!("{{{:?}}}", GUID::from_u128(CLSID)))?;
+	key.set_string(TS_ADD_IN_NAME_VALUE_NAME, clsid_braced())?;
 	trace!("Setting value {}", TS_ADD_IN_VIEW_ENABLED_VALUE_NAME);
 	key.set_u32(TS_ADD_IN_VIEW_ENABLED_VALUE_NAME, 1)?;
 	trace!("Committing transaction");
@@ -189,7 +194,7 @@ pub fn add_citrix(parent_key: &Key) -> Result<(), Error> {
 	trace!("Setting value DvcNames");
 	key.set_string("DvcNames", RD_PIPE_PLUGIN_NAME)?;
 	trace!("Setting value PluginClassId");
-	key.set_string("PluginClassId", format!("{{{:?}}}", GUID::from_u128(CLSID)))?;
+	key.set_string("PluginClassId", clsid_braced())?;
 	trace!("Opening DVCAdapter key");
 	let key = modules_key.options().read().write().transaction(&t).open("DVCAdapter")?;
 	let plugins: String = key.get_string(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME)?;

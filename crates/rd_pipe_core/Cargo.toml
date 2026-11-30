@@ -2,12 +2,12 @@
 name = "rd_pipe_core"
 description = "Bridges Remote Desktop dynamic virtual channels to named pipes"
 version.workspace = true
-publish = false
+publish.workspace = true
 authors.workspace = true
-readme = "../../readme.md"
+readme.workspace = true
 repository.workspace = true
 license.workspace = true
-categories = ["network-programming", "os::windows-apis"]
+categories.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
