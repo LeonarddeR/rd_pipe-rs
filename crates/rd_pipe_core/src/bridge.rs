@@ -154,6 +154,8 @@ where
 /// synchronous completion.
 fn connect_pipe(handle: &OwnedHandle, shutdown: &Shutdown, op_event: &OwnedHandle) -> PipeIo {
 	run_pipe_op(handle, shutdown, op_event, |h, ov| {
+		// SAFETY: `h` is the open pipe instance; `ov` stays valid until `run_overlapped` has
+		// completed or cancelled the connect.
 		match unsafe { ConnectNamedPipe(h, Some(ov)) }.ok() {
 			Ok(()) => Ok(0),
 			Err(e) if e.code() == WIN32_ERROR(ERROR_PIPE_CONNECTED as u32).into() => {
@@ -171,6 +173,8 @@ fn read_pipe(
 	op_event: &OwnedHandle,
 	buf: &mut [u8],
 ) -> PipeIo {
+	// SAFETY: `h` is the open pipe instance; `buf` and `ov` stay valid until
+	// `run_overlapped` has completed or cancelled the read.
 	run_pipe_op(handle, shutdown, op_event, |h, ov| unsafe {
 		let mut n = 0u32;
 		ReadFile(
@@ -191,6 +195,8 @@ fn write_pipe(
 	op_event: &OwnedHandle,
 	data: &[u8],
 ) -> PipeIo {
+	// SAFETY: `h` is the open pipe instance; `data` and `ov` stay valid until
+	// `run_overlapped` has completed or cancelled the write.
 	run_pipe_op(handle, shutdown, op_event, |h, ov| unsafe {
 		let mut n = 0u32;
 		WriteFile(
@@ -208,6 +214,7 @@ fn write_pipe(
 /// Best-effort disconnect of the pipe instance; also the way a pending
 /// overlapped op on the same handle is kicked awake from another thread.
 fn disconnect_pipe(handle: &OwnedHandle, context: &str) {
+	// SAFETY: `handle` is an open pipe instance.
 	if let Err(e) = unsafe { DisconnectNamedPipe(HANDLE(handle.as_raw_handle())) }.ok() {
 		event!(
 			name: "pipe.disconnect.failure", Level::TRACE,
@@ -350,8 +357,8 @@ impl Bridge {
 		let (ready_tx, ready_rx) = mpsc::channel();
 
 		{
-			let writer_slot = writer_slot.clone();
-			let shutdown = shutdown.clone();
+			let writer_slot = Arc::clone(&writer_slot);
+			let shutdown = Arc::clone(&shutdown);
 			thread::Builder::new()
 				.name(format!("rd_pipe pump {addr}"))
 				.spawn(move || run_pipe_pump(pipe, writer_slot, connect, shutdown, addr, ready_tx))
@@ -362,9 +369,9 @@ impl Bridge {
 						"spawning pipe pump thread failed: {{error.message}}"
 					);
 				})
-				.map_err(Error::spawn)?;
-		}
-		ready_rx.recv().map_err(|_| {
+				.map_err(Error::spawn)?
+		};
+		ready_rx.recv().map_err(|_closed| {
 			Error::spawn(io::Error::other("pump thread exited before it was ready"))
 		})??;
 
@@ -457,8 +464,13 @@ impl Drop for Bridge {
 
 /// Creates the single named-pipe instance for a channel; the handle stays
 /// open for the channel's lifetime.
+#[expect(
+	clippy::map_err_ignore,
+	reason = "an invalid-handle error carries no detail; GetLastError holds the cause"
+)]
 fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 	event!(name: "pipe.create.start", Level::TRACE, "creating pipe instance");
+	// SAFETY: the name and `attributes` stay valid for the duration of the call.
 	let handle = unsafe {
 		let attributes = SecurityAttributes::from_sddl(sddl).inspect_err(|e| {
 			event!(
@@ -478,6 +490,7 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 			Some(&raw const *attributes),
 		)
 	};
+	// SAFETY: `handle` was just returned by `CreateNamedPipeW` and has no other owner.
 	OwnedHandle::try_from(unsafe { HandleOrInvalid::from_raw_handle(handle.0) }).map_err(|_| {
 		let e = windows_core::Error::from_thread();
 		event!(
@@ -584,14 +597,14 @@ fn run_pipe_pump<W, F>(
 			}
 			*slot = Some(WriterQueue {
 				sender,
-				queued_bytes: queued_bytes.clone(),
-				queued_chunks: queued_chunks.clone(),
+				queued_bytes: Arc::clone(&queued_bytes),
+				queued_chunks: Arc::clone(&queued_chunks),
 			});
-		}
+		};
 		let writer_thread = {
-			let writer_pipe = pipe.clone();
-			let kill = writer_kill.clone();
-			let done = writer_done.clone();
+			let writer_pipe = Arc::clone(&pipe);
+			let kill = Arc::clone(&writer_kill);
+			let done = Arc::clone(&writer_done);
 			let span = tracing::Span::current();
 			match thread::Builder::new().name(format!("rd_pipe writer {addr}")).spawn(move || {
 				span.in_scope(|| {

@@ -150,7 +150,7 @@ impl Drop for Pipe {
 /// Creates a mocked pipe and its controller.
 pub(crate) fn pipe() -> (Pipe, MockCtrl) {
 	let inner = Arc::new(Inner::default());
-	(Pipe { inner: inner.clone() }, MockCtrl { inner })
+	(Pipe { inner: Arc::clone(&inner) }, MockCtrl { inner })
 }
 
 fn failed(code: u32) -> PipeIo {

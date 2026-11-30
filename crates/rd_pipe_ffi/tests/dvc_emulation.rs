@@ -15,6 +15,7 @@ use windows_core::WIN32_ERROR;
 
 /// Forwards `data` to the plugin's `OnDataReceived` as length and pointer.
 fn on_data_received(cb: &IWTSVirtualChannelCallback, data: &[u8]) -> windows_core::Result<()> {
+	// SAFETY: `data` holds `data.len()` readable bytes for the duration of the call.
 	unsafe { cb.OnDataReceived(u32::try_from(data.len()).unwrap(), data.as_ptr()) }.ok()
 }
 
@@ -38,9 +39,8 @@ fn initialize_creates_listeners_per_channel() {
 	let plugin = common::create_plugin(dll);
 
 	let (mgr_iface, mgr_state) = common::FakeChannelMgr::new();
-	unsafe {
-		plugin.Initialize(&mgr_iface).ok().expect("Initialize failed");
-	}
+	// SAFETY: `plugin` and `mgr_iface` are live COM interfaces.
+	unsafe { plugin.Initialize(&mgr_iface) }.ok().expect("Initialize failed");
 
 	let events = mgr_state.events.lock().clone();
 	// Plugin reads both HKCU (redirected to hive) and HKLM (not redirected).
@@ -121,9 +121,8 @@ fn setup_channel() -> ChannelFixture {
 	let plugin = common::create_plugin(dll);
 
 	let (mgr_iface, mgr_state) = common::FakeChannelMgr::new();
-	unsafe {
-		plugin.Initialize(&mgr_iface).ok().expect("Initialize");
-	}
+	// SAFETY: `plugin` and `mgr_iface` are live COM interfaces.
+	unsafe { plugin.Initialize(&mgr_iface) }.ok().expect("Initialize");
 
 	let listener_cb = get_listener_cb(&mgr_state, "RdPipeTest");
 	let (channel_iface, chan_state) = common::FakeVirtualChannel::new();
@@ -155,9 +154,8 @@ fn new_channel_connection_opens_named_pipe() {
 	let fx = setup_channel();
 	let _client = common::connect_pipe_client("RdPipeTest", fx.addr, Duration::from_secs(5));
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 }
 
 #[test]
@@ -174,9 +172,8 @@ fn channel_to_pipe_round_trip() {
 		.expect("read");
 	assert_eq!(&got, b"world");
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 }
 
 #[test]
@@ -189,9 +186,8 @@ fn pipe_close_writes_xoff_to_channel() {
 	drop(client);
 	wait_for_xoff(&fx.chan_state);
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 }
 
 #[test]
@@ -217,9 +213,8 @@ fn pipe_to_channel_round_trip() {
 		fx.chan_state.flat_writes()
 	);
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 }
 
 #[test]
@@ -236,6 +231,7 @@ fn initialize_with_empty_channels_returns_e_unexpected() {
 	let plugin = common::create_plugin(dll);
 
 	let (mgr_iface, _state) = common::FakeChannelMgr::new();
+	// SAFETY: `plugin` and `mgr_iface` are live COM interfaces.
 	let result = unsafe { plugin.Initialize(&mgr_iface) }.ok();
 	if let Err(e) = result {
 		assert_eq!(e.code(), E_UNEXPECTED, "expected E_UNEXPECTED, got {e:?}");
@@ -257,9 +253,8 @@ fn on_close_releases_pipe_writer() {
 	drop(client);
 
 	// Call OnClose -> plugin signals shutdown and releases the writer slot.
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 
 	// Verify the writer is released: subsequent OnDataReceived must
 	// return ERROR_PIPE_NOT_CONNECTED because the writer slot is None.
@@ -288,9 +283,8 @@ fn multiple_channels_produce_multiple_listeners() {
 	let plugin = common::create_plugin(dll);
 
 	let (mgr_iface, mgr_state) = common::FakeChannelMgr::new();
-	unsafe {
-		plugin.Initialize(&mgr_iface).ok().expect("Initialize");
-	}
+	// SAFETY: `plugin` and `mgr_iface` are live COM interfaces.
+	unsafe { plugin.Initialize(&mgr_iface) }.ok().expect("Initialize");
 
 	let names: std::collections::HashSet<String> = mgr_state
 		.events
@@ -356,9 +350,8 @@ fn pipe_client_can_reconnect_after_disconnect() {
 		.expect("read after reconnect");
 	assert_eq!(&got, b"back");
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 }
 
 /// A pipe client that stops reading must never block the RDS callback
@@ -403,9 +396,8 @@ fn stalled_client_disconnected_at_cap() {
 	let read_result = common::read_exact_with_timeout(&client, 1, Duration::from_secs(5));
 	assert!(read_result.is_err(), "expected read failure on disconnected client");
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 }
 
 /// A single chunk larger than the pipe buffer is forwarded intact: the DVC
@@ -431,9 +423,8 @@ fn oversized_chunk_forwarded() {
 			.expect("read after oversized");
 	assert_eq!(&tail, b"still-alive");
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 }
 
 /// Teardown with a non-reading client: `OnClose` drains for up to the
@@ -455,9 +446,8 @@ fn on_close_with_stalled_client_severs_after_drain_timeout() {
 	// Give the writer time to reach the pending write before closing.
 	std::thread::sleep(Duration::from_millis(100));
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 
 	// After the drain timeout the parked writer is killed and the instance
 	// closes; the client observes that as failing writes. A hang in
@@ -510,9 +500,8 @@ fn on_close_drains_queued_data_to_reading_client() {
 		on_data_received(&fx.chan_cb, part).expect("OnDataReceived");
 	}
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 
 	let got = common::read_exact_with_timeout(&client, total, Duration::from_secs(5))
 		.expect("read of drained data");
@@ -541,9 +530,8 @@ fn many_small_chunks_below_budget_not_disconnected() {
 		assert!(result.is_ok(), "send {i} tripped the stall gate: {result:?}");
 	}
 
-	unsafe {
-		fx.chan_cb.OnClose().ok().expect("OnClose");
-	}
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 }
 
 /// A channel whose `Write` starts failing (transport died before `OnClose`)
@@ -579,7 +567,8 @@ fn on_close_terminates_reader_cooperatively_while_client_connected() {
 	let _client = fx.connect_client_and_wait_for_xon();
 
 	// Cooperative shutdown: OnClose while the client is still connected.
-	unsafe { fx.chan_cb.OnClose().ok().expect("OnClose") };
+	// SAFETY: `fx.chan_cb` is a live channel callback.
+	unsafe { fx.chan_cb.OnClose() }.ok().expect("OnClose");
 
 	// Subsequent OnDataReceived must fail with ERROR_PIPE_NOT_CONNECTED
 	// (writer slot released synchronously by OnClose).

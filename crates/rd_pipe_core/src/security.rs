@@ -29,6 +29,7 @@ struct LocalMem(HLOCAL);
 
 impl Drop for LocalMem {
 	fn drop(&mut self) {
+		// SAFETY: `self.0` was allocated by Win32 on the local heap and is freed only here.
 		unsafe {
 			LocalFree(self.0);
 		}
@@ -51,6 +52,7 @@ impl SecurityAttributes {
 	pub(crate) fn from_sddl(sddl: &str) -> Result<Self> {
 		event!(name: "security.sddl.convert", Level::TRACE, "converting SDDL to security descriptor");
 		let mut security_descriptor: PSECURITY_DESCRIPTOR = PSECURITY_DESCRIPTOR::default();
+		// SAFETY: the SDDL string and the out pointer are valid for the duration of the call.
 		unsafe {
 			ConvertStringSecurityDescriptorToSecurityDescriptorW(
 				&HSTRING::from(sddl),
@@ -87,6 +89,9 @@ pub(crate) fn pipe_sddl(logon_sid: &str) -> String {
 /// Returns the logon session SID of the process token as a string.
 #[instrument]
 pub(crate) fn logon_sid() -> Result<String> {
+	// SAFETY: `token` owns the handle from `OpenProcessToken`. `buffer` is u64-aligned and
+	// holds the `TOKEN_GROUPS` header and the `GroupCount` entries that `GetTokenInformation`
+	// wrote. The SID string stays valid until `_sid_mem` frees it, after it is copied.
 	unsafe {
 		let mut token: HANDLE = HANDLE::default();
 		event!(name: "security.token.open", Level::TRACE, "opening process token");
