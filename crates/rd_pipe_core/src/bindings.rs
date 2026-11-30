@@ -3,17 +3,17 @@ pub mod Windows {
 		#[inline]
 		pub unsafe fn CancelIoEx(
 			hfile: HANDLE,
-			lpoverlapped: Option<*const OVERLAPPED>,
+			lpoverlapped: Option<LPOVERLAPPED>,
 		) -> windows_core::BOOL {
-			windows_core::link!("kernel32.dll" "system" fn CancelIoEx(hfile : HANDLE, lpoverlapped : *const OVERLAPPED) -> windows_core::BOOL);
+			windows_core::link!("kernel32.dll" "system" fn CancelIoEx(hfile : HANDLE, lpoverlapped : LPOVERLAPPED) -> windows_core::BOOL);
 			unsafe { CancelIoEx(hfile, lpoverlapped.unwrap_or(core::mem::zeroed()) as _) }
 		}
 		#[inline]
 		pub unsafe fn ConnectNamedPipe(
 			hnamedpipe: HANDLE,
-			lpoverlapped: Option<*mut OVERLAPPED>,
+			lpoverlapped: Option<LPOVERLAPPED>,
 		) -> windows_core::BOOL {
-			windows_core::link!("kernel32.dll" "system" fn ConnectNamedPipe(hnamedpipe : HANDLE, lpoverlapped : *mut OVERLAPPED) -> windows_core::BOOL);
+			windows_core::link!("kernel32.dll" "system" fn ConnectNamedPipe(hnamedpipe : HANDLE, lpoverlapped : LPOVERLAPPED) -> windows_core::BOOL);
 			unsafe {
 				ConnectNamedPipe(hnamedpipe, lpoverlapped.unwrap_or(core::mem::zeroed()) as _)
 			}
@@ -29,14 +29,14 @@ pub mod Windows {
 		#[inline]
 		pub unsafe fn ConvertStringSecurityDescriptorToSecurityDescriptorW<P0>(
 			stringsecuritydescriptor: P0,
-			stringsdrevision: u32,
+			stringsdrevision: DWORD,
 			securitydescriptor: *mut PSECURITY_DESCRIPTOR,
-			securitydescriptorsize: Option<*mut u32>,
+			securitydescriptorsize: Option<PULONG>,
 		) -> windows_core::BOOL
 		where
 			P0: windows_core::Param<windows_core::PCWSTR>,
 		{
-			windows_core::link!("advapi32.dll" "system" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(stringsecuritydescriptor : windows_core::PCWSTR, stringsdrevision : u32, securitydescriptor : *mut PSECURITY_DESCRIPTOR, securitydescriptorsize : *mut u32) -> windows_core::BOOL);
+			windows_core::link!("advapi32.dll" "system" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(stringsecuritydescriptor : windows_core::PCWSTR, stringsdrevision : DWORD, securitydescriptor : *mut PSECURITY_DESCRIPTOR, securitydescriptorsize : PULONG) -> windows_core::BOOL);
 			unsafe {
 				ConvertStringSecurityDescriptorToSecurityDescriptorW(
 					stringsecuritydescriptor.param().abi(),
@@ -48,7 +48,7 @@ pub mod Windows {
 		}
 		#[inline]
 		pub unsafe fn CreateEventW<P3>(
-			lpeventattributes: Option<*const SECURITY_ATTRIBUTES>,
+			lpeventattributes: Option<LPSECURITY_ATTRIBUTES>,
 			bmanualreset: bool,
 			binitialstate: bool,
 			lpname: P3,
@@ -56,7 +56,7 @@ pub mod Windows {
 		where
 			P3: windows_core::Param<windows_core::PCWSTR>,
 		{
-			windows_core::link!("kernel32.dll" "system" fn CreateEventW(lpeventattributes : *const SECURITY_ATTRIBUTES, bmanualreset : windows_core::BOOL, binitialstate : windows_core::BOOL, lpname : windows_core::PCWSTR) -> HANDLE);
+			windows_core::link!("kernel32.dll" "system" fn CreateEventW(lpeventattributes : LPSECURITY_ATTRIBUTES, bmanualreset : windows_core::BOOL, binitialstate : windows_core::BOOL, lpname : windows_core::PCWSTR) -> HANDLE);
 			unsafe {
 				CreateEventW(
 					lpeventattributes.unwrap_or(core::mem::zeroed()) as _,
@@ -69,18 +69,18 @@ pub mod Windows {
 		#[inline]
 		pub unsafe fn CreateNamedPipeW<P0>(
 			lpname: P0,
-			dwopenmode: u32,
-			dwpipemode: u32,
-			nmaxinstances: u32,
-			noutbuffersize: u32,
-			ninbuffersize: u32,
-			ndefaulttimeout: u32,
-			lpsecurityattributes: Option<*const SECURITY_ATTRIBUTES>,
+			dwopenmode: DWORD,
+			dwpipemode: DWORD,
+			nmaxinstances: DWORD,
+			noutbuffersize: DWORD,
+			ninbuffersize: DWORD,
+			ndefaulttimeout: DWORD,
+			lpsecurityattributes: Option<LPSECURITY_ATTRIBUTES>,
 		) -> HANDLE
 		where
 			P0: windows_core::Param<windows_core::PCWSTR>,
 		{
-			windows_core::link!("kernel32.dll" "system" fn CreateNamedPipeW(lpname : windows_core::PCWSTR, dwopenmode : u32, dwpipemode : u32, nmaxinstances : u32, noutbuffersize : u32, ninbuffersize : u32, ndefaulttimeout : u32, lpsecurityattributes : *const SECURITY_ATTRIBUTES) -> HANDLE);
+			windows_core::link!("kernel32.dll" "system" fn CreateNamedPipeW(lpname : windows_core::PCWSTR, dwopenmode : DWORD, dwpipemode : DWORD, nmaxinstances : DWORD, noutbuffersize : DWORD, ninbuffersize : DWORD, ndefaulttimeout : DWORD, lpsecurityattributes : LPSECURITY_ATTRIBUTES) -> HANDLE);
 			unsafe {
 				CreateNamedPipeW(
 					lpname.param().abi(),
@@ -107,11 +107,11 @@ pub mod Windows {
 		#[inline]
 		pub unsafe fn GetOverlappedResult(
 			hfile: HANDLE,
-			lpoverlapped: *const OVERLAPPED,
-			lpnumberofbytestransferred: *mut u32,
+			lpoverlapped: LPOVERLAPPED,
+			lpnumberofbytestransferred: LPDWORD,
 			bwait: bool,
 		) -> windows_core::BOOL {
-			windows_core::link!("kernel32.dll" "system" fn GetOverlappedResult(hfile : HANDLE, lpoverlapped : *const OVERLAPPED, lpnumberofbytestransferred : *mut u32, bwait : windows_core::BOOL) -> windows_core::BOOL);
+			windows_core::link!("kernel32.dll" "system" fn GetOverlappedResult(hfile : HANDLE, lpoverlapped : LPOVERLAPPED, lpnumberofbytestransferred : LPDWORD, bwait : windows_core::BOOL) -> windows_core::BOOL);
 			unsafe {
 				GetOverlappedResult(
 					hfile,
@@ -125,11 +125,11 @@ pub mod Windows {
 		pub unsafe fn GetTokenInformation(
 			tokenhandle: HANDLE,
 			tokeninformationclass: TOKEN_INFORMATION_CLASS,
-			tokeninformation: Option<*mut core::ffi::c_void>,
-			tokeninformationlength: u32,
-			returnlength: *mut u32,
+			tokeninformation: Option<LPVOID>,
+			tokeninformationlength: DWORD,
+			returnlength: PDWORD,
 		) -> windows_core::BOOL {
-			windows_core::link!("advapi32.dll" "system" fn GetTokenInformation(tokenhandle : HANDLE, tokeninformationclass : TOKEN_INFORMATION_CLASS, tokeninformation : *mut core::ffi::c_void, tokeninformationlength : u32, returnlength : *mut u32) -> windows_core::BOOL);
+			windows_core::link!("advapi32.dll" "system" fn GetTokenInformation(tokenhandle : HANDLE, tokeninformationclass : TOKEN_INFORMATION_CLASS, tokeninformation : LPVOID, tokeninformationlength : DWORD, returnlength : PDWORD) -> windows_core::BOOL);
 			unsafe {
 				GetTokenInformation(
 					tokenhandle,
@@ -143,26 +143,26 @@ pub mod Windows {
 		#[inline]
 		pub unsafe fn LocalFree(hmem: HLOCAL) -> HLOCAL {
 			windows_core::link!("kernel32.dll" "system" fn LocalFree(hmem : HLOCAL) -> HLOCAL);
-			unsafe { LocalFree(hmem) }
+			unsafe { LocalFree(hmem as _) }
 		}
 		#[inline]
 		pub unsafe fn OpenProcessToken(
 			processhandle: HANDLE,
-			desiredaccess: u32,
-			tokenhandle: *mut HANDLE,
+			desiredaccess: DWORD,
+			tokenhandle: PHANDLE,
 		) -> windows_core::BOOL {
-			windows_core::link!("advapi32.dll" "system" fn OpenProcessToken(processhandle : HANDLE, desiredaccess : u32, tokenhandle : *mut HANDLE) -> windows_core::BOOL);
+			windows_core::link!("advapi32.dll" "system" fn OpenProcessToken(processhandle : HANDLE, desiredaccess : DWORD, tokenhandle : PHANDLE) -> windows_core::BOOL);
 			unsafe { OpenProcessToken(processhandle, desiredaccess, tokenhandle as _) }
 		}
 		#[inline]
 		pub unsafe fn ReadFile(
 			hfile: HANDLE,
-			lpbuffer: Option<*mut core::ffi::c_void>,
-			nnumberofbytestoread: u32,
-			lpnumberofbytesread: Option<*mut u32>,
-			lpoverlapped: Option<*mut OVERLAPPED>,
+			lpbuffer: Option<LPVOID>,
+			nnumberofbytestoread: DWORD,
+			lpnumberofbytesread: Option<LPDWORD>,
+			lpoverlapped: Option<LPOVERLAPPED>,
 		) -> windows_core::BOOL {
-			windows_core::link!("kernel32.dll" "system" fn ReadFile(hfile : HANDLE, lpbuffer : *mut core::ffi::c_void, nnumberofbytestoread : u32, lpnumberofbytesread : *mut u32, lpoverlapped : *mut OVERLAPPED) -> windows_core::BOOL);
+			windows_core::link!("kernel32.dll" "system" fn ReadFile(hfile : HANDLE, lpbuffer : LPVOID, nnumberofbytestoread : DWORD, lpnumberofbytesread : LPDWORD, lpoverlapped : LPOVERLAPPED) -> windows_core::BOOL);
 			unsafe {
 				ReadFile(
 					hfile,
@@ -180,34 +180,28 @@ pub mod Windows {
 		}
 		#[inline]
 		pub unsafe fn WaitForMultipleObjects(
-			lphandles: &[HANDLE],
+			ncount: DWORD,
+			lphandles: *const HANDLE,
 			bwaitall: bool,
-			dwmilliseconds: u32,
-		) -> u32 {
-			windows_core::link!("kernel32.dll" "system" fn WaitForMultipleObjects(ncount : u32, lphandles : *const HANDLE, bwaitall : windows_core::BOOL, dwmilliseconds : u32) -> u32);
-			unsafe {
-				WaitForMultipleObjects(
-					lphandles.len().try_into().unwrap(),
-					lphandles.as_ptr(),
-					bwaitall.into(),
-					dwmilliseconds,
-				)
-			}
+			dwmilliseconds: DWORD,
+		) -> DWORD {
+			windows_core::link!("kernel32.dll" "system" fn WaitForMultipleObjects(ncount : DWORD, lphandles : *const HANDLE, bwaitall : windows_core::BOOL, dwmilliseconds : DWORD) -> DWORD);
+			unsafe { WaitForMultipleObjects(ncount, lphandles, bwaitall.into(), dwmilliseconds) }
 		}
 		#[inline]
-		pub unsafe fn WaitForSingleObject(hhandle: HANDLE, dwmilliseconds: u32) -> u32 {
-			windows_core::link!("kernel32.dll" "system" fn WaitForSingleObject(hhandle : HANDLE, dwmilliseconds : u32) -> u32);
+		pub unsafe fn WaitForSingleObject(hhandle: HANDLE, dwmilliseconds: DWORD) -> DWORD {
+			windows_core::link!("kernel32.dll" "system" fn WaitForSingleObject(hhandle : HANDLE, dwmilliseconds : DWORD) -> DWORD);
 			unsafe { WaitForSingleObject(hhandle, dwmilliseconds) }
 		}
 		#[inline]
 		pub unsafe fn WriteFile(
 			hfile: HANDLE,
-			lpbuffer: Option<*const core::ffi::c_void>,
-			nnumberofbytestowrite: u32,
-			lpnumberofbyteswritten: Option<*mut u32>,
-			lpoverlapped: Option<*mut OVERLAPPED>,
+			lpbuffer: Option<LPCVOID>,
+			nnumberofbytestowrite: DWORD,
+			lpnumberofbyteswritten: Option<LPDWORD>,
+			lpoverlapped: Option<LPOVERLAPPED>,
 		) -> windows_core::BOOL {
-			windows_core::link!("kernel32.dll" "system" fn WriteFile(hfile : HANDLE, lpbuffer : *const core::ffi::c_void, nnumberofbytestowrite : u32, lpnumberofbyteswritten : *mut u32, lpoverlapped : *mut OVERLAPPED) -> windows_core::BOOL);
+			windows_core::link!("kernel32.dll" "system" fn WriteFile(hfile : HANDLE, lpbuffer : LPCVOID, nnumberofbytestowrite : DWORD, lpnumberofbyteswritten : LPDWORD, lpoverlapped : LPOVERLAPPED) -> windows_core::BOOL);
 			unsafe {
 				WriteFile(
 					hfile,
@@ -218,6 +212,7 @@ pub mod Windows {
 				)
 			}
 		}
+		pub type DWORD = u32;
 		pub const ERROR_BROKEN_PIPE: i32 = 109;
 		pub const ERROR_IO_PENDING: i32 = 997;
 		pub const ERROR_NOT_FOUND: i32 = 1168;
@@ -228,16 +223,19 @@ pub mod Windows {
 		pub const E_UNEXPECTED: windows_core::HRESULT = windows_core::HRESULT(0x8000FFFF_u32 as _);
 		pub const FILE_FLAG_FIRST_PIPE_INSTANCE: i32 = 524288;
 		pub const FILE_FLAG_OVERLAPPED: i32 = 1073741824;
-		#[repr(transparent)]
-		#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-		pub struct HANDLE(pub *mut core::ffi::c_void);
-		pub type HLOCAL = HANDLE;
+		pub type HANDLE = *mut core::ffi::c_void;
+		pub type HLOCAL = *mut core::ffi::c_void;
 		pub const INFINITE: u32 = 4294967295;
+		pub type LPCVOID = *const core::ffi::c_void;
+		pub type LPDWORD = *mut u32;
+		pub type LPOVERLAPPED = *mut OVERLAPPED;
+		pub type LPSECURITY_ATTRIBUTES = *mut SECURITY_ATTRIBUTES;
+		pub type LPVOID = *mut core::ffi::c_void;
 		#[repr(C)]
 		#[derive(Clone, Copy)]
 		pub struct OVERLAPPED {
-			pub Internal: usize,
-			pub InternalHigh: usize,
+			pub Internal: ULONG_PTR,
+			pub InternalHigh: ULONG_PTR,
 			pub Anonymous: OVERLAPPED_0,
 			pub hEvent: HANDLE,
 		}
@@ -250,7 +248,7 @@ pub mod Windows {
 		#[derive(Clone, Copy)]
 		pub union OVERLAPPED_0 {
 			pub Anonymous: OVERLAPPED_0_0,
-			pub Pointer: *mut core::ffi::c_void,
+			pub Pointer: PVOID,
 		}
 		impl Default for OVERLAPPED_0 {
 			fn default() -> Self {
@@ -260,38 +258,48 @@ pub mod Windows {
 		#[repr(C)]
 		#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 		pub struct OVERLAPPED_0_0 {
-			pub Offset: u32,
-			pub OffsetHigh: u32,
+			pub Offset: DWORD,
+			pub OffsetHigh: DWORD,
 		}
+		pub type PDWORD = *mut u32;
+		pub type PHANDLE = *mut *mut core::ffi::c_void;
 		pub const PIPE_ACCESS_DUPLEX: i32 = 3;
 		pub const PIPE_READMODE_BYTE: i32 = 0;
 		pub const PIPE_TYPE_BYTE: i32 = 0;
 		pub const PIPE_WAIT: i32 = 0;
-		#[repr(transparent)]
-		#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-		pub struct PSECURITY_DESCRIPTOR(pub *mut core::ffi::c_void);
-		#[repr(transparent)]
-		#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-		pub struct PSID(pub *mut core::ffi::c_void);
+		pub type PSECURITY_DESCRIPTOR = *mut core::ffi::c_void;
+		pub type PSID = *mut core::ffi::c_void;
+		pub type PULONG = *mut u32;
+		pub type PVOID = *mut core::ffi::c_void;
 		pub const SDDL_REVISION_1: i32 = 1;
 		#[repr(C)]
-		#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+		#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 		pub struct SECURITY_ATTRIBUTES {
-			pub nLength: u32,
-			pub lpSecurityDescriptor: *mut core::ffi::c_void,
+			pub nLength: DWORD,
+			pub lpSecurityDescriptor: LPVOID,
 			pub bInheritHandle: windows_core::BOOL,
+		}
+		impl Default for SECURITY_ATTRIBUTES {
+			fn default() -> Self {
+				unsafe { core::mem::zeroed() }
+			}
 		}
 		pub const SE_GROUP_LOGON_ID: u32 = 3221225472;
 		#[repr(C)]
-		#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+		#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 		pub struct SID_AND_ATTRIBUTES {
 			pub Sid: PSID,
-			pub Attributes: u32,
+			pub Attributes: DWORD,
+		}
+		impl Default for SID_AND_ATTRIBUTES {
+			fn default() -> Self {
+				unsafe { core::mem::zeroed() }
+			}
 		}
 		#[repr(C)]
 		#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 		pub struct TOKEN_GROUPS {
-			pub GroupCount: u32,
+			pub GroupCount: DWORD,
 			pub Groups: [SID_AND_ATTRIBUTES; 1],
 		}
 		impl Default for TOKEN_GROUPS {
@@ -302,7 +310,8 @@ pub mod Windows {
 		pub type TOKEN_INFORMATION_CLASS = i32;
 		pub const TOKEN_QUERY: i32 = 8;
 		pub const TokenGroups: TOKEN_INFORMATION_CLASS = 2;
-		pub const WAIT_OBJECT_0: i32 = 0;
+		pub type ULONG_PTR = usize;
+		pub const WAIT_OBJECT_0: windows_core::NTSTATUS = windows_core::NTSTATUS(0x0_u32 as _);
 		pub const WAIT_TIMEOUT: i32 = 258;
 	}
 }

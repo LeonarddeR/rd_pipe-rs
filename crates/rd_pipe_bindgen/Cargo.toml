@@ -1,13 +1,21 @@
 [package]
 name = "rd_pipe_bindgen"
 description = "Regenerates rd_pipe's committed windows-bindgen output"
-version = "0.0.0"
-publish = false
-edition = "2024"
+version.workspace = true
+publish.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+license.workspace = true
+categories.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[package.metadata.release]
+tag = false
 
 [dependencies]
-windows-bindgen = "0.100.0"
+windows-bindgen.workspace = true
 
-# Drop this table once a published windows-default contains `IWTSVirtualChannel`.
-[patch.crates-io]
-windows-default = { git = "https://github.com/microsoft/windows-rs", rev = "cad85f9e122b8236f3619ab67b88a1e7242dcb7d" }
+[lints]
+workspace = true

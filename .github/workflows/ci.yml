@@ -45,8 +45,6 @@ jobs:
           toolchain: stable
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/rd_pipe_bindgen
       - name: Regenerate bindings
         run: cargo bindgen --locked
       - name: Check generated files are current

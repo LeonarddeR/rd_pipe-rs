@@ -23,7 +23,6 @@
 	non_camel_case_types,
 	missing_debug_implementations,
 	clippy::upper_case_acronyms,
-	clippy::missing_transmute_annotations,
 	clippy::ptr_as_ptr,
 	clippy::cast_possible_wrap,
 	clippy::borrow_as_ptr,
@@ -104,6 +103,10 @@ fn init_logging() {
 }
 
 #[unsafe(no_mangle)]
+#[expect(
+	clippy::not_unsafe_ptr_arg_deref,
+	reason = "`hinst` is an opaque module handle; it is never dereferenced"
+)]
 pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_void) -> BOOL {
 	match reason.cast_signed() {
 		DLL_PROCESS_ATTACH => {

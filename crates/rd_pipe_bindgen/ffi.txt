@@ -1,5 +1,8 @@
 --out crates/rd_pipe_ffi/src/bindings.rs
 
+--full
+--modules
+
 --implement
     Windows.Win32.IClassFactory
     Windows.Win32.IWTSPlugin

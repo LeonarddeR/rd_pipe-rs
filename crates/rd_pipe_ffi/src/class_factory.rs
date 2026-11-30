@@ -12,19 +12,15 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#![expect(
-	clippy::as_pointer_underscore,
-	clippy::inline_always,
-	clippy::ref_as_ptr,
-	reason = "triggered by windows-core's #[implement] expansions"
-)]
+#![expect(clippy::inline_always, reason = "triggered by windows-core's #[implement] expansions")]
 
 use core::{ffi::c_void, fmt, ptr::null_mut};
 use tracing::{Level, event, instrument};
-use windows_core::{BOOL, Error, GUID, IUnknown, Interface as _, Result, implement};
+use windows_core::{BOOL, Error, GUID, HRESULT, IUnknown, Interface as _, Result, implement};
 
 use crate::bindings::Windows::Win32::{
 	CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_POINTER, IClassFactory, IClassFactory_Impl, IWTSPlugin,
+	S_OK,
 };
 
 use crate::plugin::Plugin;
@@ -84,8 +80,8 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 		Ok(())
 	}
 
-	fn LockServer(&self, _lock: BOOL) -> Result<()> {
-		Ok(())
+	fn LockServer(&self, _lock: BOOL) -> HRESULT {
+		S_OK
 	}
 }
 
@@ -96,11 +92,10 @@ mod tests {
 	#[test]
 	fn test_lock_server_always_succeeds() {
 		// LockServer should always return Ok
-		let factory = ClassFactory;
-		let factory_impl = factory.into_outer();
+		let factory_impl = windows_core::ComObject::new(ClassFactory);
 
 		// Test both lock and unlock
-		factory_impl.LockServer(true.into()).expect("lock");
-		factory_impl.LockServer(false.into()).expect("unlock");
+		factory_impl.LockServer(true.into()).ok().expect("lock");
+		factory_impl.LockServer(false.into()).ok().expect("unlock");
 	}
 }

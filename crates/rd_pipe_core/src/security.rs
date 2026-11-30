@@ -51,7 +51,7 @@ impl SecurityAttributes {
 	#[instrument(skip_all)]
 	pub(crate) fn from_sddl(sddl: &str) -> Result<Self> {
 		event!(name: "security.sddl.convert", Level::TRACE, "converting SDDL to security descriptor");
-		let mut security_descriptor: PSECURITY_DESCRIPTOR = PSECURITY_DESCRIPTOR::default();
+		let mut security_descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
 		// SAFETY: the SDDL string and the out pointer are valid for the duration of the call.
 		unsafe {
 			ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -65,10 +65,10 @@ impl SecurityAttributes {
 		Ok(Self {
 			attributes: SECURITY_ATTRIBUTES {
 				nLength: SECURITY_ATTRIBUTES_SIZE,
-				lpSecurityDescriptor: security_descriptor.0,
+				lpSecurityDescriptor: security_descriptor,
 				bInheritHandle: BOOL::from(false),
 			},
-			_descriptor: LocalMem(HANDLE(security_descriptor.0)),
+			_descriptor: LocalMem(security_descriptor),
 		})
 	}
 }
@@ -93,11 +93,11 @@ pub(crate) fn logon_sid() -> Result<String> {
 	// holds the `TOKEN_GROUPS` header and the `GroupCount` entries that `GetTokenInformation`
 	// wrote. The SID string stays valid until `_sid_mem` frees it, after it is copied.
 	unsafe {
-		let mut token: HANDLE = HANDLE::default();
+		let mut token: HANDLE = std::ptr::null_mut();
 		event!(name: "security.token.open", Level::TRACE, "opening process token");
 		OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY as u32, &raw mut token).ok()?;
-		let token = OwnedHandle::from_raw_handle(token.0);
-		let token = HANDLE(token.as_raw_handle());
+		let token = OwnedHandle::from_raw_handle(token);
+		let token = token.as_raw_handle();
 
 		let mut len: u32 = 0;
 		event!(name: "security.token_groups.size", Level::TRACE, "getting token group information size");
@@ -136,7 +136,7 @@ pub(crate) fn logon_sid() -> Result<String> {
 				event!(name: "security.logon_sid.found", Level::DEBUG, "found logon SID");
 				let mut sid_str: PWSTR = PWSTR::default();
 				ConvertSidToStringSidW(group.Sid, &raw mut sid_str).ok()?;
-				let _sid_mem = LocalMem(HANDLE(sid_str.0.cast()));
+				let _sid_mem = LocalMem(sid_str.0.cast());
 				return Ok(sid_str.to_string()?);
 			}
 		}

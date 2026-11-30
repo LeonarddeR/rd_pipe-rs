@@ -2,12 +2,7 @@
 // Shared helpers for integration tests.
 
 #![allow(dead_code, reason = "each test binary uses a different subset of the helpers")]
-#![expect(
-	clippy::as_pointer_underscore,
-	clippy::inline_always,
-	clippy::ref_as_ptr,
-	reason = "triggered by windows-core's #[implement] expansions"
-)]
+#![expect(clippy::inline_always, reason = "triggered by windows-core's #[implement] expansions")]
 
 #[expect(
 	non_snake_case,
@@ -15,7 +10,6 @@
 	missing_debug_implementations,
 	trivial_numeric_casts,
 	clippy::upper_case_acronyms,
-	clippy::missing_transmute_annotations,
 	clippy::ptr_as_ptr,
 	clippy::cast_possible_wrap,
 	clippy::borrow_as_ptr,
@@ -69,7 +63,7 @@ pub fn dll_path() -> PathBuf {
 }
 
 use self::bindings::Windows::Win32::{
-	ACCESS_MASK, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, RegLoadAppKeyW, RegOverridePredefKey,
+	HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, RegLoadAppKeyW, RegOverridePredefKey,
 };
 use std::io;
 use tempfile::TempDir;
@@ -101,27 +95,27 @@ impl HkcuOverride {
 		let dir = tempfile::Builder::new().prefix("rd_pipe_test_hive_").tempdir()?;
 		let path = dir.path().join("hive.dat");
 
-		let mut raw_hive = HKEY::default();
+		let mut raw_hive: HKEY = std::ptr::null_mut();
 		// SAFETY: the path and the out pointer are valid for the duration of the call.
 		let rc = unsafe {
 			RegLoadAppKeyW(
 				&HSTRING::from(path.as_path()),
 				&raw mut raw_hive,
-				ACCESS_MASK(KEY_ALL_ACCESS as u32),
+				KEY_ALL_ACCESS as u32,
 				0,
 				None,
 			)
 		};
-		WIN32_ERROR(rc.0.cast_unsigned()).ok()?;
+		WIN32_ERROR(rc.cast_unsigned()).ok()?;
 		// Take ownership of the handle via windows_registry::Key — its Drop
 		// will RegCloseKey it for us.
 		// SAFETY: `raw_hive` is the open key from `RegLoadAppKeyW` and has no other owner.
-		let hive = unsafe { windows_registry::Key::from_raw(raw_hive.0) };
+		let hive = unsafe { windows_registry::Key::from_raw(raw_hive.cast()) };
 
 		// SAFETY: `hive` keeps `raw_hive` open until `Drop` has cleared the override.
 		let rc = unsafe { RegOverridePredefKey(HKEY_CURRENT_USER, Some(raw_hive)) };
 		// hive's Drop will close the handle on failure.
-		WIN32_ERROR(rc.0.cast_unsigned()).ok()?;
+		WIN32_ERROR(rc.cast_unsigned()).ok()?;
 
 		Ok(Self { hive, _dir: dir })
 	}
@@ -150,12 +144,12 @@ impl Drop for HkcuOverride {
 use self::bindings::Windows::Win32::{
 	E_FAIL, E_NOTIMPL, E_UNEXPECTED, IPropertyBag, IWTSListener, IWTSListener_Impl,
 	IWTSListenerCallback, IWTSVirtualChannel, IWTSVirtualChannel_Impl, IWTSVirtualChannelManager,
-	IWTSVirtualChannelManager_Impl,
+	IWTSVirtualChannelManager_Impl, S_OK,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows_core::{PCSTR, implement};
+use windows_core::{AgileReference, PCSTR, implement};
 
 /// Shared state exposed to the test for assertion after plugin calls.
 #[derive(Debug, Default)]
@@ -197,21 +191,21 @@ impl IWTSVirtualChannel_Impl for FakeVirtualChannel_Impl {
 	fn Write(
 		&self,
 		cbsize: u32,
-		pbuffer: *const u8,
+		pbuffer: *mut u8,
 		_preserved: windows_core::Ref<windows_core::IUnknown>,
-	) -> windows_core::Result<()> {
+	) -> HRESULT {
 		if self.state.fail_writes.load(Ordering::SeqCst) {
-			return Err(windows_core::Error::from_hresult(E_FAIL));
+			return E_FAIL;
 		}
 		// SAFETY: the caller passes `cbsize` readable bytes at `pbuffer`.
 		let buf = unsafe { std::slice::from_raw_parts(pbuffer, cbsize as usize) }.to_vec();
 		self.state.writes.lock().push(buf);
-		Ok(())
+		S_OK
 	}
 
-	fn Close(&self) -> windows_core::Result<()> {
+	fn Close(&self) -> HRESULT {
 		self.state.closed.store(true, Ordering::SeqCst);
-		Ok(())
+		S_OK
 	}
 }
 
@@ -235,7 +229,7 @@ pub enum MgrEvent {
 #[derive(Debug, Default)]
 pub struct FakeMgrState {
 	pub events: Mutex<Vec<MgrEvent>>,
-	pub listeners: Mutex<Vec<(String, IWTSListenerCallback)>>,
+	pub listeners: Mutex<Vec<(String, AgileReference<IWTSListenerCallback>)>>,
 }
 
 /// Fake `IWTSVirtualChannelManager` that records `CreateListener` calls so
@@ -247,11 +241,7 @@ pub struct FakeChannelMgr {
 }
 
 impl FakeChannelMgr {
-	#[expect(
-		clippy::new_ret_no_self,
-		clippy::arc_with_non_send_sync,
-		reason = "returns the COM interface and its shared state, which holds COM interfaces"
-	)]
+	#[expect(clippy::new_ret_no_self, reason = "returns the COM interface and its shared state")]
 	pub fn new() -> (IWTSVirtualChannelManager, Arc<FakeMgrState>) {
 		let state = Arc::new(FakeMgrState::default());
 		let iface: IWTSVirtualChannelManager = FakeChannelMgr { state: Arc::clone(&state) }.into();
@@ -275,8 +265,8 @@ impl IWTSVirtualChannelManager_Impl for FakeChannelMgr_Impl {
 			.map_err(|_| windows_core::Error::from_hresult(E_UNEXPECTED))?;
 		let cb = plistenercallback
 			.as_ref()
-			.ok_or_else(|| windows_core::Error::from_hresult(E_UNEXPECTED))?
-			.clone();
+			.ok_or_else(|| windows_core::Error::from_hresult(E_UNEXPECTED))
+			.and_then(AgileReference::new)?;
 
 		self.state.events.lock().push(MgrEvent::CreateListener { name: name.clone() });
 		self.state.listeners.lock().push((name, cb));
@@ -435,16 +425,12 @@ pub fn trigger_new_channel(
 ) -> IWTSVirtualChannelCallback {
 	let bstr = BSTR::new();
 	let mut accept = BOOL::default();
-	let mut chan_cb: Option<IWTSVirtualChannelCallback> = None;
 
 	// SAFETY: every argument is valid for the duration of the call.
-	unsafe {
-		listener_cb.OnNewChannelConnection(channel, &bstr, &raw mut accept, &raw mut chan_cb)
-	}
-	.ok()
-	.expect("OnNewChannelConnection failed");
+	let chan_cb = unsafe { listener_cb.OnNewChannelConnection(channel, &bstr, &raw mut accept) }
+		.expect("OnNewChannelConnection failed");
 	assert!(accept.as_bool(), "plugin refused channel");
-	chan_cb.expect("plugin did not return a channel callback")
+	chan_cb
 }
 
 /// Return the COM vtable pointer of an `IWTSVirtualChannel` as a `usize` —

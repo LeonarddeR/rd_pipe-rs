@@ -6,12 +6,11 @@ pub mod Windows {
 			unsafe { CoDecrementMTAUsage(cookie) }
 		}
 		#[inline]
-		pub unsafe fn CoIncrementMTAUsage() -> windows_core::Result<CO_MTA_USAGE_COOKIE> {
+		pub unsafe fn CoIncrementMTAUsage(
+			pcookie: *mut CO_MTA_USAGE_COOKIE,
+		) -> windows_core::HRESULT {
 			windows_core::link!("ole32.dll" "system" fn CoIncrementMTAUsage(pcookie : *mut CO_MTA_USAGE_COOKIE) -> windows_core::HRESULT);
-			unsafe {
-				let mut result__ = core::mem::zeroed();
-				CoIncrementMTAUsage(&mut result__).map(|| result__)
-			}
+			unsafe { CoIncrementMTAUsage(pcookie as _) }
 		}
 		#[inline]
 		pub unsafe fn DisableThreadLibraryCalls(hlibmodule: HMODULE) -> windows_core::BOOL {
@@ -22,44 +21,51 @@ pub mod Windows {
 		pub unsafe fn GetModuleFileNameW(
 			hmodule: Option<HMODULE>,
 			lpfilename: windows_core::PWSTR,
-			nsize: u32,
-		) -> u32 {
-			windows_core::link!("kernel32.dll" "system" fn GetModuleFileNameW(hmodule : HMODULE, lpfilename : windows_core::PWSTR, nsize : u32) -> u32);
+			nsize: DWORD,
+		) -> DWORD {
+			windows_core::link!("kernel32.dll" "system" fn GetModuleFileNameW(hmodule : HMODULE, lpfilename : windows_core::PWSTR, nsize : DWORD) -> DWORD);
 			unsafe {
 				GetModuleFileNameW(hmodule.unwrap_or(core::mem::zeroed()) as _, lpfilename, nsize)
 			}
 		}
 		#[inline]
 		pub unsafe fn GetModuleHandleExW<P1>(
-			dwflags: u32,
+			dwflags: DWORD,
 			lpmodulename: P1,
 			phmodule: *mut HMODULE,
 		) -> windows_core::BOOL
 		where
 			P1: windows_core::Param<windows_core::PCWSTR>,
 		{
-			windows_core::link!("kernel32.dll" "system" fn GetModuleHandleExW(dwflags : u32, lpmodulename : windows_core::PCWSTR, phmodule : *mut HMODULE) -> windows_core::BOOL);
+			windows_core::link!("kernel32.dll" "system" fn GetModuleHandleExW(dwflags : DWORD, lpmodulename : windows_core::PCWSTR, phmodule : *mut HMODULE) -> windows_core::BOOL);
 			unsafe { GetModuleHandleExW(dwflags, lpmodulename.param().abi(), phmodule as _) }
 		}
+		pub type BYTE = u8;
 		pub const CLASS_E_CLASSNOTAVAILABLE: windows_core::HRESULT =
 			windows_core::HRESULT(0x80040111_u32 as _);
 		pub const CLASS_E_NOAGGREGATION: windows_core::HRESULT =
 			windows_core::HRESULT(0x80040110_u32 as _);
-		#[repr(transparent)]
-		#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-		pub struct CO_MTA_USAGE_COOKIE(pub *mut core::ffi::c_void);
+		pub type CO_MTA_USAGE_COOKIE = *mut CO_MTA_USAGE_COOKIE__;
+		#[repr(C, packed(8))]
+		#[derive(Clone, Copy, Default)]
+		pub struct CO_MTA_USAGE_COOKIE__ {
+			pub unused: i32,
+		}
 		pub const DLL_PROCESS_ATTACH: i32 = 1;
 		pub const DLL_PROCESS_DETACH: i32 = 0;
+		pub type DWORD = u32;
 		pub const E_INVALIDARG: windows_core::HRESULT = windows_core::HRESULT(0x80070057_u32 as _);
 		pub const E_NOINTERFACE: windows_core::HRESULT = windows_core::HRESULT(0x80004002_u32 as _);
 		pub const E_POINTER: windows_core::HRESULT = windows_core::HRESULT(0x80004003_u32 as _);
 		pub const E_UNEXPECTED: windows_core::HRESULT = windows_core::HRESULT(0x8000FFFF_u32 as _);
 		pub const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: i32 = 4;
 		pub const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: i32 = 2;
-		#[repr(transparent)]
-		#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-		pub struct HINSTANCE(pub *mut core::ffi::c_void);
-		pub type HMODULE = HINSTANCE;
+		#[repr(C)]
+		#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+		pub struct HINSTANCE__ {
+			pub unused: i32,
+		}
+		pub type HMODULE = *mut HINSTANCE__;
 		windows_core::imp::define_interface!(
 			IClassFactory,
 			IClassFactory_Vtbl,
@@ -80,7 +86,7 @@ pub mod Windows {
 						&T::IID,
 						&mut result__,
 					)
-					.and_then(|| windows_core::imp::Type::from_abi(result__))
+					.and_then(|| windows_core::imp::from_abi(result__))
 				}
 			}
 			pub unsafe fn LockServer(&self, flock: bool) -> windows_core::HRESULT {
@@ -98,7 +104,7 @@ pub mod Windows {
 			pub CreateInstance: unsafe extern "system" fn(
 				*mut core::ffi::c_void,
 				*mut core::ffi::c_void,
-				*const windows_core::GUID,
+				*const IID,
 				*mut *mut core::ffi::c_void,
 			) -> windows_core::HRESULT,
 			pub LockServer: unsafe extern "system" fn(
@@ -110,10 +116,10 @@ pub mod Windows {
 			fn CreateInstance(
 				&self,
 				punkouter: windows_core::Ref<windows_core::IUnknown>,
-				riid: *const windows_core::GUID,
+				riid: *const IID,
 				ppvobject: *mut *mut core::ffi::c_void,
 			) -> windows_core::Result<()>;
-			fn LockServer(&self, flock: windows_core::BOOL) -> windows_core::Result<()>;
+			fn LockServer(&self, flock: windows_core::BOOL) -> windows_core::HRESULT;
 		}
 		impl IClassFactory_Vtbl {
 			pub const fn new<Identity: IClassFactory_Impl, const OFFSET: isize>() -> Self {
@@ -123,7 +129,7 @@ pub mod Windows {
 				>(
 					this: *mut core::ffi::c_void,
 					punkouter: *mut core::ffi::c_void,
-					riid: *const windows_core::GUID,
+					riid: *const IID,
 					ppvobject: *mut *mut core::ffi::c_void,
 				) -> windows_core::HRESULT {
 					unsafe {
@@ -149,7 +155,6 @@ pub mod Windows {
 						let this: &Identity =
 							&*((this as *const *const ()).offset(OFFSET) as *const Identity);
 						IClassFactory_Impl::LockServer(this, core::mem::transmute_copy(&flock))
-							.into()
 					}
 				}
 				Self {
@@ -163,6 +168,7 @@ pub mod Windows {
 			}
 		}
 		impl windows_core::RuntimeName for IClassFactory {}
+		pub type IID = windows_core::GUID;
 		windows_core::imp::define_interface!(
 			IPropertyBag,
 			IPropertyBag_Vtbl,
@@ -189,7 +195,7 @@ pub mod Windows {
 						windows_core::Interface::as_raw(self),
 						&mut result__,
 					)
-					.and_then(|| windows_core::imp::Type::from_abi(result__))
+					.and_then(|| windows_core::imp::from_abi(result__))
 				}
 			}
 		}
@@ -213,19 +219,20 @@ pub mod Windows {
 				pchannel: P0,
 				data: &windows_core::BSTR,
 				pbaccept: *mut windows_core::BOOL,
-				ppcallback: *mut Option<IWTSVirtualChannelCallback>,
-			) -> windows_core::HRESULT
+			) -> windows_core::Result<IWTSVirtualChannelCallback>
 			where
 				P0: windows_core::Param<IWTSVirtualChannel>,
 			{
 				unsafe {
+					let mut result__ = core::mem::zeroed();
 					(windows_core::Interface::vtable(self).OnNewChannelConnection)(
 						windows_core::Interface::as_raw(self),
 						pchannel.param().abi(),
 						core::mem::transmute_copy(data),
 						pbaccept as _,
-						core::mem::transmute(ppcallback),
+						&mut result__,
 					)
+					.and_then(|| windows_core::imp::from_abi(result__))
 				}
 			}
 		}
@@ -247,8 +254,7 @@ pub mod Windows {
 				pchannel: windows_core::Ref<IWTSVirtualChannel>,
 				data: &windows_core::BSTR,
 				pbaccept: *mut windows_core::BOOL,
-				ppcallback: windows_core::OutRef<IWTSVirtualChannelCallback>,
-			) -> windows_core::Result<()>;
+			) -> windows_core::Result<IWTSVirtualChannelCallback>;
 		}
 		impl IWTSListenerCallback_Vtbl {
 			pub const fn new<Identity: IWTSListenerCallback_Impl, const OFFSET: isize>() -> Self {
@@ -265,14 +271,21 @@ pub mod Windows {
 					unsafe {
 						let this: &Identity =
 							&*((this as *const *const ()).offset(OFFSET) as *const Identity);
-						IWTSListenerCallback_Impl::OnNewChannelConnection(
+						match IWTSListenerCallback_Impl::OnNewChannelConnection(
 							this,
 							core::mem::transmute_copy(&pchannel),
-							core::mem::transmute(&data),
+							&*(&raw const data).cast(),
 							core::mem::transmute_copy(&pbaccept),
-							core::mem::transmute_copy(&ppcallback),
-						)
-						.into()
+						) {
+							Ok(ok__) => {
+								ppcallback.cast::<IWTSVirtualChannelCallback>().write(ok__);
+								windows_core::HRESULT(0)
+							}
+							Err(err) => {
+								ppcallback.write_bytes(0, 1);
+								err.into()
+							}
+						}
 					}
 				}
 				Self {
@@ -310,7 +323,7 @@ pub mod Windows {
 					)
 				}
 			}
-			pub unsafe fn Disconnected(&self, dwdisconnectcode: u32) -> windows_core::HRESULT {
+			pub unsafe fn Disconnected(&self, dwdisconnectcode: DWORD) -> windows_core::HRESULT {
 				unsafe {
 					(windows_core::Interface::vtable(self).Disconnected)(
 						windows_core::Interface::as_raw(self),
@@ -336,7 +349,7 @@ pub mod Windows {
 			pub Connected:
 				unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
 			pub Disconnected:
-				unsafe extern "system" fn(*mut core::ffi::c_void, u32) -> windows_core::HRESULT,
+				unsafe extern "system" fn(*mut core::ffi::c_void, DWORD) -> windows_core::HRESULT,
 			pub Terminated:
 				unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
 		}
@@ -344,10 +357,10 @@ pub mod Windows {
 			fn Initialize(
 				&self,
 				pchannelmgr: windows_core::Ref<IWTSVirtualChannelManager>,
-			) -> windows_core::Result<()>;
-			fn Connected(&self) -> windows_core::Result<()>;
-			fn Disconnected(&self, dwdisconnectcode: u32) -> windows_core::Result<()>;
-			fn Terminated(&self) -> windows_core::Result<()>;
+			) -> windows_core::HRESULT;
+			fn Connected(&self) -> windows_core::HRESULT;
+			fn Disconnected(&self, dwdisconnectcode: DWORD) -> windows_core::HRESULT;
+			fn Terminated(&self) -> windows_core::HRESULT;
 		}
 		impl IWTSPlugin_Vtbl {
 			pub const fn new<Identity: IWTSPlugin_Impl, const OFFSET: isize>() -> Self {
@@ -362,7 +375,6 @@ pub mod Windows {
 						let this: &Identity =
 							&*((this as *const *const ()).offset(OFFSET) as *const Identity);
 						IWTSPlugin_Impl::Initialize(this, core::mem::transmute_copy(&pchannelmgr))
-							.into()
 					}
 				}
 				unsafe extern "system" fn Connected<
@@ -374,7 +386,7 @@ pub mod Windows {
 					unsafe {
 						let this: &Identity =
 							&*((this as *const *const ()).offset(OFFSET) as *const Identity);
-						IWTSPlugin_Impl::Connected(this).into()
+						IWTSPlugin_Impl::Connected(this)
 					}
 				}
 				unsafe extern "system" fn Disconnected<
@@ -382,7 +394,7 @@ pub mod Windows {
 					const OFFSET: isize,
 				>(
 					this: *mut core::ffi::c_void,
-					dwdisconnectcode: u32,
+					dwdisconnectcode: DWORD,
 				) -> windows_core::HRESULT {
 					unsafe {
 						let this: &Identity =
@@ -391,7 +403,6 @@ pub mod Windows {
 							this,
 							core::mem::transmute_copy(&dwdisconnectcode),
 						)
-						.into()
 					}
 				}
 				unsafe extern "system" fn Terminated<
@@ -403,7 +414,7 @@ pub mod Windows {
 					unsafe {
 						let this: &Identity =
 							&*((this as *const *const ()).offset(OFFSET) as *const Identity);
-						IWTSPlugin_Impl::Terminated(this).into()
+						IWTSPlugin_Impl::Terminated(this)
 					}
 				}
 				Self {
@@ -428,8 +439,8 @@ pub mod Windows {
 		impl IWTSVirtualChannel {
 			pub unsafe fn Write<P2>(
 				&self,
-				cbsize: u32,
-				pbuffer: *const u8,
+				cbsize: ULONG,
+				pbuffer: *mut BYTE,
 				preserved: P2,
 			) -> windows_core::HRESULT
 			where
@@ -457,8 +468,8 @@ pub mod Windows {
 			pub base__: windows_core::IUnknown_Vtbl,
 			pub Write: unsafe extern "system" fn(
 				*mut core::ffi::c_void,
-				u32,
-				*const u8,
+				ULONG,
+				*mut BYTE,
 				*mut core::ffi::c_void,
 			) -> windows_core::HRESULT,
 			pub Close: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
@@ -472,8 +483,8 @@ pub mod Windows {
 		impl IWTSVirtualChannelCallback {
 			pub unsafe fn OnDataReceived(
 				&self,
-				cbsize: u32,
-				pbuffer: *const u8,
+				cbsize: ULONG,
+				pbuffer: *mut BYTE,
 			) -> windows_core::HRESULT {
 				unsafe {
 					(windows_core::Interface::vtable(self).OnDataReceived)(
@@ -496,14 +507,14 @@ pub mod Windows {
 			pub base__: windows_core::IUnknown_Vtbl,
 			pub OnDataReceived: unsafe extern "system" fn(
 				*mut core::ffi::c_void,
-				u32,
-				*const u8,
+				ULONG,
+				*mut BYTE,
 			) -> windows_core::HRESULT,
 			pub OnClose: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
 		}
 		pub trait IWTSVirtualChannelCallback_Impl: windows_core::IUnknownImpl {
-			fn OnDataReceived(&self, cbsize: u32, pbuffer: *const u8) -> windows_core::Result<()>;
-			fn OnClose(&self) -> windows_core::Result<()>;
+			fn OnDataReceived(&self, cbsize: ULONG, pbuffer: *mut BYTE) -> windows_core::HRESULT;
+			fn OnClose(&self) -> windows_core::HRESULT;
 		}
 		impl IWTSVirtualChannelCallback_Vtbl {
 			pub const fn new<Identity: IWTSVirtualChannelCallback_Impl, const OFFSET: isize>()
@@ -513,8 +524,8 @@ pub mod Windows {
 					const OFFSET: isize,
 				>(
 					this: *mut core::ffi::c_void,
-					cbsize: u32,
-					pbuffer: *const u8,
+					cbsize: ULONG,
+					pbuffer: *mut BYTE,
 				) -> windows_core::HRESULT {
 					unsafe {
 						let this: &Identity =
@@ -524,7 +535,6 @@ pub mod Windows {
 							core::mem::transmute_copy(&cbsize),
 							core::mem::transmute_copy(&pbuffer),
 						)
-						.into()
 					}
 				}
 				unsafe extern "system" fn OnClose<
@@ -536,7 +546,7 @@ pub mod Windows {
 					unsafe {
 						let this: &Identity =
 							&*((this as *const *const ()).offset(OFFSET) as *const Identity);
-						IWTSVirtualChannelCallback_Impl::OnClose(this).into()
+						IWTSVirtualChannelCallback_Impl::OnClose(this)
 					}
 				}
 				Self {
@@ -560,7 +570,7 @@ pub mod Windows {
 			pub unsafe fn CreateListener<P2>(
 				&self,
 				pszchannelname: *const i8,
-				uflags: u32,
+				uflags: ULONG,
 				plistenercallback: P2,
 			) -> windows_core::Result<IWTSListener>
 			where
@@ -575,7 +585,7 @@ pub mod Windows {
 						plistenercallback.param().abi(),
 						&mut result__,
 					)
-					.and_then(|| windows_core::imp::Type::from_abi(result__))
+					.and_then(|| windows_core::imp::from_abi(result__))
 				}
 			}
 		}
@@ -585,12 +595,13 @@ pub mod Windows {
 			pub CreateListener: unsafe extern "system" fn(
 				*mut core::ffi::c_void,
 				*const i8,
-				u32,
+				ULONG,
 				*mut core::ffi::c_void,
 				*mut *mut core::ffi::c_void,
 			) -> windows_core::HRESULT,
 		}
 		pub const S_OK: windows_core::HRESULT = windows_core::HRESULT(0x0_u32 as _);
+		pub type ULONG = u32;
 		pub const UNICODE_STRING_MAX_CHARS: i32 = 32767;
 	}
 }

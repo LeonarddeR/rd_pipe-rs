@@ -63,7 +63,9 @@ A shared helper module `crates/rd_pipe_ffi/tests/common/mod.rs` provides:
   `RegOverridePredefKey`. The live registry is never read or written.
 - `FakeChannelMgr`, `FakeListener`, `FakeVirtualChannel` — minimal
   `windows_core::implement` stubs for the host-side COM interfaces,
-  with `Mutex`-guarded event logs for assertions.
+  with `Mutex`-guarded event logs for assertions. `#[implement]` types
+  must be `Send + Sync`, so `FakeChannelMgr` stores each listener callback
+  as an `AgileReference`.
 - `bindings` — the generated `crates/rd_pipe_ffi/tests/common/bindings.rs` with the COM
   interfaces, registry functions and constants the tests use. Regenerate
   with `cargo bindgen` (`crates/rd_pipe_bindgen/tests.txt` lists the names).

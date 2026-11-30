@@ -12,28 +12,21 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#![expect(
-	clippy::as_pointer_underscore,
-	clippy::inline_always,
-	clippy::ref_as_ptr,
-	reason = "triggered by windows-core's #[implement] expansions"
-)]
+#![expect(clippy::inline_always, reason = "triggered by windows-core's #[implement] expansions")]
 
 use core::slice;
 use rd_pipe_core::{Bridge, config, pipe_name};
 use std::fmt;
 use std::io;
 use tracing::{Level, event, instrument};
-use windows_core::{
-	AgileReference, BOOL, BSTR, Error, HRESULT, Interface, OutRef, Result, implement,
-};
+use windows_core::{AgileReference, BOOL, BSTR, Error, HRESULT, Interface, Result, implement};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 use crate::bindings::Windows::Win32::{
 	CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage, E_POINTER, E_UNEXPECTED,
 	IWTSListener, IWTSListenerCallback, IWTSListenerCallback_Impl, IWTSPlugin, IWTSPlugin_Impl,
 	IWTSVirtualChannel, IWTSVirtualChannelCallback, IWTSVirtualChannelCallback_Impl,
-	IWTSVirtualChannelManager,
+	IWTSVirtualChannelManager, S_OK,
 };
 
 /// Converts a core error into the COM error for its `HRESULT`.
@@ -67,21 +60,10 @@ impl Plugin {
 		// SAFETY: `name` is NUL-terminated and outlives the call.
 		unsafe { channel_mgr.CreateListener(name.as_ptr().cast(), 0, &callback) }
 	}
-}
 
-impl fmt::Debug for Plugin_Impl {
-	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-		f.debug_struct("Plugin_Impl").finish()
-	}
-}
-
-impl IWTSPlugin_Impl for Plugin_Impl {
-	#[instrument(skip(pchannelmgr))]
-	fn Initialize(
-		&self,
-		pchannelmgr: windows_core::Ref<'_, IWTSVirtualChannelManager>,
-	) -> Result<()> {
-		let Some(channel_mgr) = pchannelmgr.as_ref() else {
+	/// Creates a listener for each configured channel name.
+	fn initialize(&self, channel_mgr: Option<&IWTSVirtualChannelManager>) -> Result<()> {
+		let Some(channel_mgr) = channel_mgr else {
 			event!(
 				name: "plugin.initialize.no_manager",
 				Level::ERROR,
@@ -99,25 +81,38 @@ impl IWTSPlugin_Impl for Plugin_Impl {
 		}
 		Ok(())
 	}
+}
 
-	fn Connected(&self) -> Result<()> {
-		event!(name: "plugin.client.connected", Level::INFO, "client connected");
-		Ok(())
+impl fmt::Debug for Plugin_Impl {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		f.debug_struct("Plugin_Impl").finish()
+	}
+}
+
+impl IWTSPlugin_Impl for Plugin_Impl {
+	#[instrument(skip(pchannelmgr))]
+	fn Initialize(&self, pchannelmgr: windows_core::Ref<'_, IWTSVirtualChannelManager>) -> HRESULT {
+		self.initialize(pchannelmgr.as_ref()).into()
 	}
 
-	fn Disconnected(&self, dwdisconnectcode: u32) -> Result<()> {
+	fn Connected(&self) -> HRESULT {
+		event!(name: "plugin.client.connected", Level::INFO, "client connected");
+		S_OK
+	}
+
+	fn Disconnected(&self, dwdisconnectcode: u32) -> HRESULT {
 		event!(
 			name: "plugin.client.disconnected",
 			Level::INFO,
 			rdp.disconnect_code = dwdisconnectcode,
 			"client disconnected with code {{rdp.disconnect_code}}"
 		);
-		Ok(())
+		S_OK
 	}
 
-	fn Terminated(&self) -> Result<()> {
+	fn Terminated(&self) -> HRESULT {
 		event!(name: "plugin.client.terminated", Level::INFO, "client terminated");
-		Ok(())
+		S_OK
 	}
 }
 
@@ -140,14 +135,13 @@ impl fmt::Debug for ListenerCallback_Impl {
 }
 
 impl IWTSListenerCallback_Impl for ListenerCallback_Impl {
-	#[instrument(skip(pchannel, ppcallback))]
+	#[instrument(skip(pchannel))]
 	fn OnNewChannelConnection(
 		&self,
 		pchannel: windows_core::Ref<'_, IWTSVirtualChannel>,
 		data: &BSTR,
 		pbaccept: *mut BOOL,
-		ppcallback: OutRef<'_, IWTSVirtualChannelCallback>,
-	) -> Result<()> {
+	) -> Result<IWTSVirtualChannelCallback> {
 		event!(
 			name: "listener.channel.open",
 			Level::DEBUG,
@@ -172,8 +166,7 @@ impl IWTSListenerCallback_Impl for ListenerCallback_Impl {
 			com.callback = ?callback,
 			"channel callback {{com.callback}} created"
 		);
-		ppcallback.write(callback.into())?;
-		Ok(())
+		Ok(callback)
 	}
 }
 
@@ -182,9 +175,10 @@ struct MtaGuard(CO_MTA_USAGE_COOKIE);
 
 impl MtaGuard {
 	fn new() -> Option<Self> {
-		// SAFETY: the call has no preconditions; windows-core supplies the out cookie.
-		match unsafe { CoIncrementMTAUsage() } {
-			Ok(cookie) => Some(Self(cookie)),
+		let mut cookie: CO_MTA_USAGE_COOKIE = std::ptr::null_mut();
+		// SAFETY: `cookie` is a writable out pointer for the duration of the call.
+		match unsafe { CoIncrementMTAUsage(&raw mut cookie) }.ok() {
+			Ok(()) => Some(Self(cookie)),
 			Err(e) => {
 				event!(
 					name: "mta.increment.failure",
@@ -226,7 +220,8 @@ impl io::Write for ChannelWriter {
 	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
 		let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
 		// SAFETY: `buf` holds at least `len` readable bytes for the duration of the call.
-		unsafe { self.channel.Write(len, buf.as_ptr(), None) }.ok()?;
+		// `Write` only reads `buf` through the mutable pointer.
+		unsafe { self.channel.Write(len, buf.as_ptr().cast_mut(), None) }.ok()?;
 		Ok(len as usize)
 	}
 
@@ -266,7 +261,7 @@ impl fmt::Debug for ChannelCallback_Impl {
 }
 
 impl IWTSVirtualChannelCallback_Impl for ChannelCallback_Impl {
-	fn OnDataReceived(&self, cbsize: u32, pbuffer: *const u8) -> Result<()> {
+	fn OnDataReceived(&self, cbsize: u32, pbuffer: *mut u8) -> HRESULT {
 		event!(
 			name: "channel.data.received",
 			Level::TRACE,
@@ -274,20 +269,20 @@ impl IWTSVirtualChannelCallback_Impl for ChannelCallback_Impl {
 			"received {{channel.bytes}} bytes from channel"
 		);
 		if cbsize == 0 {
-			return Ok(());
+			return S_OK;
 		}
 		if pbuffer.is_null() {
-			return Err(Error::from(E_POINTER));
+			return E_POINTER;
 		}
 		// SAFETY: `pbuffer` is non-null and points to `cbsize` readable bytes for this call,
 		// per the `OnDataReceived` contract.
 		let data = unsafe { slice::from_raw_parts(pbuffer, cbsize as usize) };
-		self.bridge.send(data).map_err(|e| com_error(&e))
+		self.bridge.send(data).map_err(|e| com_error(&e)).into()
 	}
 
 	#[instrument]
-	fn OnClose(&self) -> Result<()> {
+	fn OnClose(&self) -> HRESULT {
 		self.bridge.close();
-		Ok(())
+		S_OK
 	}
 }

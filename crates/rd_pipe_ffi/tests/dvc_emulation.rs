@@ -27,8 +27,9 @@ fn on_close(cb: &IWTSVirtualChannelCallback) -> windows_core::Result<()> {
 
 /// Forwards `data` to the plugin's `OnDataReceived` as length and pointer.
 fn on_data_received(cb: &IWTSVirtualChannelCallback, data: &[u8]) -> windows_core::Result<()> {
-	// SAFETY: `data` holds `data.len()` readable bytes for the duration of the call.
-	unsafe { cb.OnDataReceived(u32::try_from(data.len()).unwrap(), data.as_ptr()) }.ok()
+	// SAFETY: `data` holds `data.len()` readable bytes for the duration of the call; the
+	// plugin only reads them.
+	unsafe { cb.OnDataReceived(u32::try_from(data.len()).unwrap(), data.as_ptr().cast_mut()) }.ok()
 }
 
 #[test]
@@ -77,7 +78,8 @@ fn get_listener_cb(mgr_state: &common::FakeMgrState, name: &str) -> IWTSListener
 		.find(|(n, _)| n == name)
 		.unwrap_or_else(|| panic!("no listener for channel {name:?}"))
 		.1
-		.clone()
+		.resolve()
+		.expect("resolve listener callback")
 }
 
 /// Poll `pred` every 25 ms until it returns true or `deadline` elapses.

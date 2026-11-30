@@ -1,5 +1,8 @@
 --out crates/rd_pipe_core/src/bindings.rs
 
+--full
+--modules
+
 --filter
     E_UNEXPECTED
 

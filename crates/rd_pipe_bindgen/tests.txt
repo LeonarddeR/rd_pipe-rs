@@ -1,5 +1,8 @@
 --out crates/rd_pipe_ffi/tests/common/bindings.rs
 
+--full
+--modules
+
 --implement
     Windows.Win32.IWTSVirtualChannel
     Windows.Win32.IWTSListener
@@ -20,6 +23,7 @@
     E_FAIL
     E_NOTIMPL
     ERROR_PIPE_NOT_CONNECTED
+    S_OK
 
     HKEY
     HKEY_CURRENT_USER

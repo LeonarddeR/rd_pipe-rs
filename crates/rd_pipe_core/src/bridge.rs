@@ -221,7 +221,7 @@ fn write_pipe(
 /// overlapped op on the same handle is kicked awake from another thread.
 fn disconnect_pipe(handle: &OwnedHandle, context: &str) {
 	// SAFETY: `handle` is an open pipe instance.
-	if let Err(e) = unsafe { DisconnectNamedPipe(HANDLE(handle.as_raw_handle())) }.ok() {
+	if let Err(e) = unsafe { DisconnectNamedPipe(handle.as_raw_handle()) }.ok() {
 		event!(
 			name: "pipe.disconnect.failure", Level::TRACE,
 			pipe.disconnect_reason = context,
@@ -477,6 +477,7 @@ impl Drop for Bridge {
 fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 	event!(name: "pipe.create.start", Level::TRACE, "creating pipe instance");
 	// SAFETY: the name and `attributes` stay valid for the duration of the call.
+	// `CreateNamedPipeW` only reads `attributes` through the mutable pointer.
 	let handle = unsafe {
 		let attributes = SecurityAttributes::from_sddl(sddl).inspect_err(|e| {
 			event!(
@@ -493,11 +494,11 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 			PIPE_BUFFER_SIZE,
 			PIPE_BUFFER_SIZE,
 			0,
-			Some(&raw const *attributes),
+			Some((&raw const *attributes).cast_mut()),
 		)
 	};
 	// SAFETY: `handle` was just returned by `CreateNamedPipeW` and has no other owner.
-	OwnedHandle::try_from(unsafe { HandleOrInvalid::from_raw_handle(handle.0) }).map_err(|_| {
+	OwnedHandle::try_from(unsafe { HandleOrInvalid::from_raw_handle(handle) }).map_err(|_| {
 		let e = windows_core::Error::from_thread();
 		event!(
 			name: "pipe.create.failure", Level::ERROR,

@@ -79,8 +79,8 @@ fn hkcu_override_smoke() {
 fn fake_virtual_channel_records_writes() {
 	let (chan, state) = common::FakeVirtualChannel::new();
 	let payload = b"abc";
-	// SAFETY: `payload` holds the passed number of readable bytes.
-	unsafe { chan.Write(u32::try_from(payload.len()).unwrap(), payload.as_ptr(), None) }
+	// SAFETY: `payload` holds the passed number of readable bytes; the fake only reads them.
+	unsafe { chan.Write(u32::try_from(payload.len()).unwrap(), payload.as_ptr().cast_mut(), None) }
 		.ok()
 		.unwrap();
 	assert_eq!(state.flat_writes(), b"abc");
