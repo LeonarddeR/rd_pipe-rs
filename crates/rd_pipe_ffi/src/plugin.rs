@@ -149,8 +149,7 @@ impl IWTSListenerCallback_Impl for ListenerCallback_Impl {
 	}
 }
 
-/// Keeps the process-wide implicit MTA alive while held, so the pump's
-/// threads stay valid COM callers for their whole lifetime.
+/// Keeps the process-wide implicit MTA alive while held.
 struct MtaGuard(CO_MTA_USAGE_COOKIE);
 
 impl MtaGuard {

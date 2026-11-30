@@ -16,7 +16,7 @@
 //!
 //! Every function writes or removes keys below the key it is given, normally
 //! `HKEY_CURRENT_USER` or `HKEY_LOCAL_MACHINE`. Each `add_*` function and
-//! [`remove_citrix`] runs in a registry transaction and commits all of its
+//! `remove_citrix` runs in a registry transaction and commits all of its
 //! changes or none.
 //!
 //! - The COM in-process server lives under `SOFTWARE\Classes\CLSID\{CLSID}`,
