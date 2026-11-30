@@ -16,12 +16,12 @@
 name = "rd_pipe"
 description = "Windows Remote Desktop Services Dynamic Virtual Channel implementation using named pipes"
 version.workspace = true
-publish = false
+publish.workspace = true
 authors.workspace = true
-readme = "../../readme.md"
+readme.workspace = true
 repository.workspace = true
 license.workspace = true
-categories = ["network-programming", "os::windows-apis"]
+categories.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
