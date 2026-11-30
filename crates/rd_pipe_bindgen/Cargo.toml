@@ -1,0 +1,12 @@
+[package]
+name = "rd_pipe_bindgen"
+description = "Regenerates rd_pipe's committed windows-bindgen output"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+
+[package.metadata.release]
+release = false
+
+[dependencies]
+windows-bindgen.workspace = true

@@ -21,3 +21,5 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Source of the [patch.crates-io] windows-default.
+allow-git = ["https://github.com/microsoft/windows-rs"]

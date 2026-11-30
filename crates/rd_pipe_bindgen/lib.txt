@@ -1,4 +1,4 @@
---out src/bindings.rs
+--out crates/rd_pipe/src/bindings.rs
 
 --implement
     Windows.Win32.IClassFactory

@@ -6,35 +6,35 @@ This document describes the test coverage for the RD Pipe project and provides g
 
 ## Test Coverage Summary
 
-Unit tests cover the following modules. Registration (`src/registry.rs`) and the DLL entry points in `src/lib.rs` have no unit tests.
+Unit tests cover the following modules. Registration (`crates/rd_pipe/src/registry.rs`) and the DLL entry points in `crates/rd_pipe/src/lib.rs` have no unit tests.
 
-### 1. Security Descriptor Module (`src/security_descriptor.rs`)
+### 1. Security Descriptor Module (`crates/rd_pipe/src/security_descriptor.rs`)
 - **SDDL conversion**: valid SDDL strings convert to a security descriptor; invalid ones fail
 - **Logon SID**: `get_logon_sid` returns a logon session SID (`S-1-5-5-X-Y`)
 
-### 2. RD Pipe Plugin Module (`src/rd_pipe_plugin.rs`)
+### 2. RD Pipe Plugin Module (`crates/rd_pipe/src/rd_pipe_plugin.rs`)
 - **Pipe SDDL**: grants read/write to the logon SID only, never `GA`, and carries the medium integrity label
 - **Synchronous completion**: `run_overlapped` consumes a synchronous completion without waiting
 - **Disconnect classification**: `ERROR_OPERATION_ABORTED` counts as a client disconnect
 
-### 3. Overlapped IO Module (`src/overlapped.rs`)
+### 3. Overlapped IO Module (`crates/rd_pipe/src/overlapped.rs`)
 - **Completion path**: overlapped `ReadFile` against a real pipe pair completes via `wait_overlapped`
 - **Shutdown path**: signalling the shutdown event cancels a pending read and returns `Shutdown`
 - **Shutdown signal**: `Shutdown::signal` is observable via `is_signalled`/`wait`
 
-### 4. Class Factory Module (`src/class_factory.rs`)
+### 4. Class Factory Module (`crates/rd_pipe/src/class_factory.rs`)
 - **LockServer**: succeeds for both lock and unlock
 
-### 5. Integration Tests (`tests/`)
+### 5. Integration Tests (`crates/rd_pipe/tests/`)
 
-The `tests/` directory holds Cargo integration tests that load the built
+The `crates/rd_pipe/tests/` directory holds Cargo integration tests that load the built
 `rd_pipe.dll` artifact and emulate the RDS host side end-to-end. Two
 binaries:
 
-- **`tests/dll_smoke.rs`** — confirms DLL exports resolve and
+- **`crates/rd_pipe/tests/dll_smoke.rs`** — confirms DLL exports resolve and
   `DllGetClassObject` rejects bad CLSID/IID with the expected HRESULTs.
   Implicitly verifies `DllMain(DLL_PROCESS_ATTACH)` succeeded.
-- **`tests/dvc_emulation.rs`** — drives the full plugin lifecycle:
+- **`crates/rd_pipe/tests/dvc_emulation.rs`** — drives the full plugin lifecycle:
   factory creation, `Initialize` against a fake `IWTSVirtualChannelManager`,
   `OnNewChannelConnection`, named-pipe data round-trips in both directions,
   XON/XOFF flow control, client reconnect against the still-claimed pipe
@@ -45,7 +45,7 @@ binaries:
   teardown on channel write failure and on callback release without
   `OnClose`, and multi-channel listener creation.
 
-A shared helper module `tests/common/mod.rs` provides:
+A shared helper module `crates/rd_pipe/tests/common/mod.rs` provides:
 
 - `dll_path()` — locates the cdylib for the current target. Run `cargo build --target <triple>` before `cargo test --target <triple>`; `cargo test` does not build the cdylib for these integration tests because they load the DLL via `libloading` at runtime (no link dependency).
 - `HkcuOverride` — RAII guard that loads a private hive via
@@ -54,9 +54,9 @@ A shared helper module `tests/common/mod.rs` provides:
 - `FakeChannelMgr`, `FakeListener`, `FakeVirtualChannel` — minimal
   `windows_core::implement` stubs for the host-side COM interfaces,
   with `Mutex`-guarded event logs for assertions.
-- `bindings` — the generated `tests/common/bindings.rs` with the COM
+- `bindings` — the generated `crates/rd_pipe/tests/common/bindings.rs` with the COM
   interfaces, registry functions and constants the tests use. Regenerate
-  with `cargo bindgen` (`tools/bindgen/tests.txt` lists the names).
+  with `cargo bindgen` (`crates/rd_pipe_bindgen/tests.txt` lists the names).
 - `connect_pipe_client` (a byte-mode pipe client is a plain
   `std::fs::File`), `read_exact_with_timeout`, `trigger_new_channel`,
   `channel_addr`, `pipe_address` — pipe and lifecycle plumbing.
@@ -68,7 +68,7 @@ Each `dvc_emulation` test is annotated `#[serial_test::serial]` because
 
 ### Known Build Issues
 
-The crate and its tests only build on Windows with the MSVC toolchain: `windows-core` and the generated bindings target Windows alone, so cross-platform build attempts fail. The `tools/bindgen` generator itself is portable and runs in the Linux CI job.
+The crate and its tests only build on Windows with the MSVC toolchain: `windows-core` and the generated bindings target Windows alone, so cross-platform build attempts fail. The `crates/rd_pipe_bindgen` generator itself is portable and runs in the Linux CI job.
 
 ### Prerequisites
 - Rust toolchain (stable)
@@ -94,8 +94,9 @@ This emits `target/nextest/ci/junit.xml` consumed by the CI report step.
 ### Override the DLL path
 
 Integration tests load `rd_pipe.dll` via `libloading` at runtime. By default
-`tests/common/mod.rs::dll_path()` resolves the DLL from
-`target/<triple>/<profile>/rd_pipe.dll`, where `<profile>` is the Cargo output
+`crates/rd_pipe/tests/common/mod.rs::dll_path()` resolves the DLL from
+`target/<profile>/rd_pipe.dll`, or `target/<triple>/<profile>/rd_pipe.dll` when
+the tests are built with `--target`. `<profile>` is the Cargo output
 directory (`debug` or `release`, derived from `cfg!(debug_assertions)`), not
 the `cargo nextest --profile` name. Set `RD_PIPE_DLL_PATH` to load a specific
 DLL — used by CI to run tests against the release artifact (or the merged
@@ -144,7 +145,7 @@ These are not easily testable in unit tests and require integration testing in a
 ## Areas Needing Additional Coverage
 
 ### Now Covered
-1. **Integration Tests**: End-to-end tests via `tests/dll_smoke.rs` and `tests/dvc_emulation.rs`
+1. **Integration Tests**: End-to-end tests via `crates/rd_pipe/tests/dll_smoke.rs` and `crates/rd_pipe/tests/dvc_emulation.rs`
 2. **Named Pipe Tests**: Pipe server creation and client communication exercised in scenarios 4–8
 3. **Channel Callback Tests**: Virtual channel data flow in scenarios 5–8
 
@@ -241,8 +242,8 @@ Current test coverage by module:
 
 **Total**: 13 unit tests + 23 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
-- `tests/dll_smoke.rs`: 5 integration tests (DLL load, exports, bad CLSID/IID, FakeVirtualChannel smoke, HkcuOverride smoke)
-- `tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
+- `crates/rd_pipe/tests/dll_smoke.rs`: 5 integration tests (DLL load, exports, bad CLSID/IID, FakeVirtualChannel smoke, HkcuOverride smoke)
+- `crates/rd_pipe/tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
 
 ## Future Improvements
 
