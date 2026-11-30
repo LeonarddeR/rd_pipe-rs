@@ -27,3 +27,6 @@ test-util = []
 [[test]]
 name = "bridge_mock"
 required-features = ["test-util"]
+
+[dev-dependencies]
+tracing-subscriber = { workspace = true, features = ["fmt"] }

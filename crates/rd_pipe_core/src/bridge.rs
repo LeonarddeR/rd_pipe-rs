@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
-use tracing::{debug, error, info, instrument, trace, warn};
+use tracing::{Level, event, instrument};
 use windows_core::{HSTRING, Result, WIN32_ERROR};
 
 use crate::Error;
@@ -69,11 +69,20 @@ struct WriterQueue {
 fn write_flow_control<W: Write>(channel: &mut W, byte: u8) -> io::Result<()> {
 	match channel.write_all(&[byte]).and_then(|()| channel.flush()) {
 		Ok(()) => {
-			trace!("Wrote flow control byte {:#04x} to channel", byte);
+			event!(
+				name: "channel.flow_control.success", Level::TRACE,
+				channel.flow_control = byte,
+				"wrote flow control byte {{channel.flow_control}} to channel"
+			);
 			Ok(())
 		}
 		Err(e) => {
-			error!("Error writing flow control byte {:#04x} to channel: {}", byte, e);
+			event!(
+				name: "channel.flow_control.failure", Level::ERROR,
+				channel.flow_control = byte,
+				error.message = %e,
+				"writing flow control byte {{channel.flow_control}} to channel failed: {{error.message}}"
+			);
 			Err(e)
 		}
 	}
@@ -124,7 +133,7 @@ fn connect_pipe(handle: &OwnedHandle, shutdown: &Shutdown, op_event: &OwnedHandl
 		match unsafe { ConnectNamedPipe(h, Some(ov)) }.ok() {
 			Ok(()) => Ok(0),
 			Err(e) if e.code() == WIN32_ERROR(ERROR_PIPE_CONNECTED as u32).into() => {
-				trace!("Pipe client connected before ConnectNamedPipe");
+				event!(name: "pipe.connect.early", Level::TRACE, "pipe client connected before ConnectNamedPipe");
 				Ok(0)
 			}
 			Err(e) => Err(e),
@@ -163,7 +172,12 @@ fn write_pipe(
 /// overlapped op on the same handle is kicked awake from another thread.
 fn disconnect_pipe(handle: &OwnedHandle, context: &str) {
 	if let Err(e) = unsafe { DisconnectNamedPipe(HANDLE(handle.as_raw_handle())) }.ok() {
-		trace!("Error disconnecting pipe instance ({}): {}", context, e);
+		event!(
+			name: "pipe.disconnect.failure", Level::TRACE,
+			pipe.disconnect_reason = context,
+			error.message = %e,
+			"disconnecting pipe instance ({{pipe.disconnect_reason}}) failed: {{error.message}}"
+		);
 	}
 }
 
@@ -243,16 +257,22 @@ impl Bridge {
 	/// Returns an error if the logon SID cannot be read, the pipe instance
 	/// cannot be created (for example because `pipe` is already in use), the
 	/// pump thread cannot be spawned or set up, or `connect` fails.
-	#[instrument(skip_all, fields(pipe = pipe.as_ref()))]
+	#[instrument(skip_all, fields(pipe.name = pipe.as_ref()))]
 	pub fn new<W, F>(pipe: impl AsRef<str>, connect: F) -> std::result::Result<Self, Error>
 	where
 		W: Write + 'static,
 		F: FnOnce() -> io::Result<W> + Send + 'static,
 	{
 		let addr = pipe.as_ref().to_owned();
-		debug!("Constructing the bridge");
+		event!(name: "bridge.create.start", Level::DEBUG, "creating bridge");
 
-		let login_sid = logon_sid().inspect_err(|e| error!("Can't get login sid, {}", e))?;
+		let login_sid = logon_sid().inspect_err(|e| {
+			event!(
+				name: "bridge.logon_sid.failure", Level::ERROR,
+				error.message = %e,
+				"reading logon SID failed: {{error.message}}"
+			);
+		})?;
 		let sddl = pipe_sddl(&login_sid);
 		let handle = create_pipe_instance(&addr, &sddl)?;
 		Self::start(Pipe::Native(handle), addr, connect)
@@ -296,7 +316,13 @@ impl Bridge {
 			thread::Builder::new()
 				.name(format!("rd_pipe pump {addr}"))
 				.spawn(move || run_pipe_pump(pipe, writer_slot, connect, shutdown, addr, ready_tx))
-				.inspect_err(|e| error!("Failed to spawn pipe pump thread: {}", e))
+				.inspect_err(|e| {
+					event!(
+						name: "bridge.pump_spawn.failure", Level::ERROR,
+						error.message = %e,
+						"spawning pipe pump thread failed: {{error.message}}"
+					);
+				})
 				.map_err(Error::spawn)?;
 		}
 		ready_rx.recv().map_err(|_| {
@@ -322,18 +348,20 @@ impl Bridge {
 			return Ok(());
 		}
 		let chunk = data.to_vec();
-		trace!("Queueing {} received bytes for pipe", chunk.len());
+		event!(name: "bridge.send.queue", Level::TRACE, pipe.bytes = chunk.len(), "queueing {{pipe.bytes}} bytes for pipe");
 		let mut writer_lock = self.writer_slot.lock();
 		let Some(queue) = writer_lock.as_ref() else {
-			debug!("Data received without an open named pipe");
+			event!(name: "bridge.send.not_connected", Level::TRACE, "data received without a connected pipe client");
 			return Err(Error::not_connected());
 		};
 		let backlog_bytes = queue.queued_bytes.load(Ordering::Relaxed);
 		let backlog_chunks = queue.queued_chunks.load(Ordering::Relaxed);
 		if backlog_bytes >= WRITE_QUEUE_MAX_BYTES || backlog_chunks >= WRITE_QUEUE_MAX_CHUNKS {
-			warn!(
-				"Pipe write backlog over budget ({} bytes, {} chunks); disconnecting stalled client",
-				backlog_bytes, backlog_chunks
+			event!(
+				name: "bridge.send.stalled", Level::WARN,
+				pipe.backlog.bytes = backlog_bytes,
+				pipe.backlog.chunks = backlog_chunks,
+				"pipe write backlog over budget ({{pipe.backlog.bytes}} bytes, {{pipe.backlog.chunks}} chunks); disconnecting stalled client"
 			);
 			writer_lock.take();
 			// The disconnect must stay under the lock: the pump's teardown
@@ -349,7 +377,7 @@ impl Bridge {
 		match queue.sender.send(chunk) {
 			Ok(()) => Ok(()),
 			Err(_) => {
-				debug!("Pipe writer gone while queueing data");
+				event!(name: "bridge.send.writer_gone", Level::TRACE, "pipe writer gone while queueing data");
 				writer_lock.take();
 				Err(Error::not_connected())
 			}
@@ -378,10 +406,15 @@ impl Drop for Bridge {
 /// Creates the single named-pipe instance for a channel; the handle stays
 /// open for the channel's lifetime.
 fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
-	trace!("Creating pipe server with address {}", addr);
+	event!(name: "pipe.create.start", Level::TRACE, pipe.name = addr, "creating pipe instance {{pipe.name}}");
 	let handle = unsafe {
-		let attributes = SecurityAttributes::from_sddl(sddl)
-			.inspect_err(|e| error!("Can't create security attributes, {}", e))?;
+		let attributes = SecurityAttributes::from_sddl(sddl).inspect_err(|e| {
+			event!(
+				name: "pipe.security.failure", Level::ERROR,
+				error.message = %e,
+				"creating security attributes failed: {{error.message}}"
+			);
+		})?;
 		CreateNamedPipeW(
 			&HSTRING::from(addr),
 			(FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_ACCESS_DUPLEX) as u32,
@@ -395,7 +428,12 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 	};
 	OwnedHandle::try_from(unsafe { HandleOrInvalid::from_raw_handle(handle.0) }).map_err(|_| {
 		let e = windows_core::Error::from_thread();
-		error!("Error while creating named pipe server: {}", e);
+		event!(
+			name: "pipe.create.failure", Level::ERROR,
+			pipe.name = addr,
+			error.message = %e,
+			"creating pipe instance {{pipe.name}} failed: {{error.message}}"
+		);
 		e
 	})
 }
@@ -407,7 +445,7 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 /// the pump returns without disconnecting: the last handle references drop,
 /// the instance closes, and a still-connected client observes a graceful
 /// end-of-pipe rather than a forced disconnect.
-#[instrument(skip(pipe, writer_slot, connect, shutdown, ready))]
+#[instrument(skip_all, fields(pipe.name = %addr))]
 fn run_pipe_pump<W, F>(
 	pipe: Arc<Pipe>,
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
@@ -422,7 +460,7 @@ fn run_pipe_pump<W, F>(
 	let op_event = match create_event() {
 		Ok(e) => e,
 		Err(e) => {
-			error!("Can't create pump op event: {}", e);
+			event!(name: "pump.event.failure", Level::ERROR, error.message = %e, "creating pump op event failed: {{error.message}}");
 			let _ = ready.send(Err(e.into()));
 			return;
 		}
@@ -430,7 +468,11 @@ fn run_pipe_pump<W, F>(
 	let mut channel = match connect() {
 		Ok(c) => c,
 		Err(e) => {
-			error!("Can't open channel writer: {}", e);
+			event!(
+				name: "pump.channel_writer.failure", Level::ERROR,
+				error.message = %e,
+				"opening channel writer failed: {{error.message}}"
+			);
 			let _ = ready.send(Err(windows_core::Error::from(e).into()));
 			return;
 		}
@@ -439,29 +481,37 @@ fn run_pipe_pump<W, F>(
 	drop(ready);
 	let mut buf = vec![0u8; PIPE_BUFFER_SIZE as usize];
 	while !shutdown.is_signalled() {
-		trace!("Initiate connection to pipe client");
+		event!(name: "pump.accept.start", Level::TRACE, "waiting for pipe client");
 		match pipe.connect(&shutdown, &op_event) {
 			PipeIo::Done(_) => {}
 			PipeIo::Shutdown => {
-				trace!("Shutdown signalled while awaiting pipe client connection");
+				event!(name: "pump.accept.shutdown", Level::TRACE, "shutdown while waiting for pipe client");
 				break;
 			}
 			PipeIo::Failed(e) => {
-				error!("Error connecting to pipe client: {}", e);
+				event!(
+					name: "pump.accept.failure", Level::ERROR,
+					error.message = %e,
+					"accepting pipe client failed: {{error.message}}"
+				);
 				pipe.disconnect("connect retry");
 				if shutdown.wait(100) {
-					trace!("Shutdown signalled during pipe reconnect retry");
+					event!(name: "pump.accept.retry_shutdown", Level::TRACE, "shutdown during accept retry delay");
 					break;
 				}
 				continue;
 			}
 		}
-		trace!("Pipe client connected");
+		event!(name: "pump.accept.success", Level::TRACE, "pipe client connected");
 
 		let (writer_kill, writer_done) = match (Shutdown::new(), Shutdown::new()) {
 			(Ok(k), Ok(d)) => (Arc::new(k), Arc::new(d)),
 			(Err(e), _) | (_, Err(e)) => {
-				error!("Can't create writer control events: {}", e);
+				event!(
+					name: "pump.writer_events.failure", Level::ERROR,
+					error.message = %e,
+					"creating writer control events failed: {{error.message}}"
+				);
 				shutdown.signal();
 				let _ = write_flow_control(&mut channel, MSG_XOFF);
 				break;
@@ -473,7 +523,7 @@ fn run_pipe_pump<W, F>(
 		{
 			let mut slot = writer_slot.lock();
 			if shutdown.is_signalled() {
-				trace!("Shutdown signalled before writer registration");
+				event!(name: "pump.writer_register.shutdown", Level::TRACE, "shutdown before writer registration");
 				break;
 			}
 			*slot = Some(WriterQueue {
@@ -491,7 +541,11 @@ fn run_pipe_pump<W, F>(
 			}) {
 				Ok(t) => t,
 				Err(e) => {
-					error!("Failed to spawn pipe writer thread: {}", e);
+					event!(
+						name: "pump.writer_spawn.failure", Level::ERROR,
+						error.message = %e,
+						"spawning pipe writer thread failed: {{error.message}}"
+					);
 					writer_slot.lock().take();
 					shutdown.signal();
 					let _ = write_flow_control(&mut channel, MSG_XOFF);
@@ -504,33 +558,49 @@ fn run_pipe_pump<W, F>(
 			shutdown.signal();
 		}
 
-		trace!("Initiating pipe_reader loop");
+		event!(name: "pump.read.start", Level::TRACE, "starting pipe read loop");
 		while !shutdown.is_signalled() {
 			match pipe.read(&shutdown, &op_event, &mut buf) {
 				PipeIo::Done(0) => {
-					trace!("Zero-byte read from pipe");
+					event!(name: "pump.read.empty", Level::TRACE, "zero-byte read from pipe");
 				}
 				PipeIo::Done(n) => {
-					trace!("read {} bytes", n);
+					event!(name: "pump.read.success", Level::TRACE, pipe.bytes = n, "read {{pipe.bytes}} bytes from pipe");
 					match channel.write_all(&buf[..n as usize]).and_then(|()| channel.flush()) {
-						Ok(()) => trace!("Wrote {} bytes to channel", n),
+						Ok(()) => event!(
+							name: "channel.write.success", Level::TRACE,
+							channel.bytes = n,
+							"wrote {{channel.bytes}} bytes to channel"
+						),
 						Err(e) => {
-							error!("Error during write to channel: {}", e);
+							event!(
+								name: "channel.write.failure", Level::ERROR,
+								error.message = %e,
+								"writing to channel failed: {{error.message}}"
+							);
 							shutdown.signal();
 							break;
 						}
 					}
 				}
 				PipeIo::Shutdown => {
-					trace!("Shutdown signalled inside reader loop");
+					event!(name: "pump.read.shutdown", Level::TRACE, "shutdown inside pipe read loop");
 					let _ = write_flow_control(&mut channel, MSG_XOFF);
 					break;
 				}
 				PipeIo::Failed(e) => {
 					if is_disconnect(&e) {
-						info!("Pipe closed by client: {}", e);
+						event!(
+							name: "pump.read.client_closed", Level::INFO,
+							error.message = %e,
+							"pipe closed by client: {{error.message}}"
+						);
 					} else {
-						error!("Error reading from pipe client: {}", e);
+						event!(
+							name: "pump.read.failure", Level::ERROR,
+							error.message = %e,
+							"reading from pipe client failed: {{error.message}}"
+						);
 					}
 					let _ = write_flow_control(&mut channel, MSG_XOFF);
 					break;
@@ -543,25 +613,33 @@ fn run_pipe_pump<W, F>(
 		// the writer, is what lets the writer's recv loop end.
 		writer_slot.lock().take();
 		if graceful {
-			trace!("End of pipe_reader loop, draining writer");
+			event!(name: "pump.drain.start", Level::TRACE, "pipe read loop ended, draining writer");
 			if !writer_done.wait(DRAIN_TIMEOUT_MS) {
-				trace!("Drain timeout; cancelling in-flight write");
+				event!(name: "pump.drain.timeout", Level::TRACE, "drain timed out, cancelling in-flight write");
 				writer_kill.signal();
 			}
 			if let Err(e) = writer_thread.join() {
-				error!("Pipe writer thread panicked: {:?}", e);
+				event!(
+					name: "pump.writer.panic", Level::ERROR,
+					exception.message = ?e,
+					"pipe writer thread panicked: {{exception.message}}"
+				);
 			}
 			break;
 		}
 		// Client disconnected: reset the instance and accept the next client.
-		trace!("End of pipe_reader loop, reclaiming pipe instance");
+		event!(name: "pump.reset.start", Level::TRACE, "pipe read loop ended, resetting pipe instance");
 		pipe.disconnect("teardown");
 		if let Err(e) = writer_thread.join() {
-			error!("Pipe writer thread panicked: {:?}", e);
+			event!(
+				name: "pump.writer.panic", Level::ERROR,
+				exception.message = ?e,
+				"pipe writer thread panicked: {{exception.message}}"
+			);
 			break;
 		}
 	}
-	trace!("Pipe pump for {} exiting", addr);
+	event!(name: "pump.run.exit", Level::TRACE, pipe.name = %addr, "pipe pump for {{pipe.name}} exiting");
 }
 
 /// Signals a `Shutdown` when dropped; covers panic and early-return exits.
@@ -588,7 +666,11 @@ fn run_pipe_writer(
 	let op_event = match create_event() {
 		Ok(e) => e,
 		Err(e) => {
-			error!("Can't create writer op event: {}", e);
+			event!(
+				name: "writer.event.failure", Level::ERROR,
+				error.message = %e,
+				"creating writer op event failed: {{error.message}}"
+			);
 			pipe.disconnect("writer event failure");
 			return;
 		}
@@ -598,29 +680,42 @@ fn run_pipe_writer(
 		queued_chunks.fetch_sub(1, Ordering::Relaxed);
 		match pipe.write(&kill, &op_event, &chunk) {
 			PipeIo::Done(n) => {
-				trace!("Wrote {} bytes to pipe", n);
+				event!(name: "writer.write.success", Level::TRACE, pipe.bytes = n, "wrote {{pipe.bytes}} bytes to pipe");
 				if (n as usize) != chunk.len() {
-					error!("Partial pipe write: {} of {} bytes", n, chunk.len());
+					event!(
+						name: "writer.write.partial", Level::ERROR,
+						pipe.bytes = n,
+						pipe.chunk_bytes = chunk.len(),
+						"partial pipe write: {{pipe.bytes}} of {{pipe.chunk_bytes}} bytes"
+					);
 					pipe.disconnect("partial write");
 					break;
 				}
 			}
 			PipeIo::Shutdown => {
-				trace!("Writer kill signalled inside writer loop");
+				event!(name: "writer.write.killed", Level::TRACE, "writer kill signalled inside writer loop");
 				break;
 			}
 			PipeIo::Failed(e) => {
 				if is_disconnect(&e) {
-					info!("Pipe write target gone: {}", e);
+					event!(
+						name: "writer.write.client_gone", Level::INFO,
+						error.message = %e,
+						"pipe write target gone: {{error.message}}"
+					);
 				} else {
-					error!("Error writing to pipe: {}", e);
+					event!(
+						name: "writer.write.failure", Level::ERROR,
+						error.message = %e,
+						"writing to pipe failed: {{error.message}}"
+					);
 					pipe.disconnect("write failure");
 				}
 				break;
 			}
 		}
 	}
-	trace!("Pipe writer exiting");
+	event!(name: "writer.run.exit", Level::TRACE, "pipe writer exiting");
 }
 
 #[cfg(test)]
