@@ -14,7 +14,7 @@
 
 use std::ops::Deref;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use tracing::{debug, error, instrument, trace};
+use tracing::{Level, event, instrument};
 use windows_core::{BOOL, HSTRING, PWSTR, Result, WIN32_ERROR};
 
 use crate::bindings::Windows::Win32::{
@@ -43,9 +43,9 @@ pub(crate) struct SecurityAttributes {
 
 impl SecurityAttributes {
 	/// Converts an SDDL string into security attributes.
-	#[instrument]
+	#[instrument(skip_all)]
 	pub(crate) fn from_sddl(sddl: &str) -> Result<Self> {
-		trace!("Converting SDDL to security descriptor: {}", sddl);
+		event!(name: "security.sddl.convert", Level::TRACE, "converting SDDL to security descriptor");
 		let mut security_descriptor: PSECURITY_DESCRIPTOR = PSECURITY_DESCRIPTOR::default();
 		unsafe {
 			ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -85,38 +85,44 @@ pub(crate) fn pipe_sddl(logon_sid: &str) -> String {
 pub(crate) fn logon_sid() -> Result<String> {
 	unsafe {
 		let mut token: HANDLE = HANDLE::default();
-		trace!("Opening process token");
+		event!(name: "security.token.open", Level::TRACE, "opening process token");
 		OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY as u32, &mut token).ok()?;
 		let token = OwnedHandle::from_raw_handle(token.0);
 		let token = HANDLE(token.as_raw_handle());
 
 		let mut len: u32 = 0;
-		trace!("Getting token information size");
+		event!(name: "security.token_groups.size", Level::TRACE, "getting token group information size");
 		let _ = GetTokenInformation(token, TokenGroups, None, 0, &mut len);
 
 		// u64-backed buffer keeps the TOKEN_GROUPS cast below properly aligned
 		let mut buffer = vec![0u64; (len as usize).div_ceil(size_of::<u64>())];
-		trace!("Getting token information, expecting size {}", len);
+		event!(
+			name: "security.token_groups.read", Level::TRACE,
+			security.token_groups.bytes = len,
+			"reading {{security.token_groups.bytes}} bytes of token group information"
+		);
 		GetTokenInformation(token, TokenGroups, Some(buffer.as_mut_ptr() as *mut _), len, &mut len)
 			.ok()?;
 
 		let groups = &*(buffer.as_ptr() as *const TOKEN_GROUPS);
 		let group_slice =
 			std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize);
-		debug!("Token group count: {}", groups.GroupCount);
+		event!(
+			name: "security.token_groups.count", Level::DEBUG,
+			security.token_groups.count = groups.GroupCount,
+			"token has {{security.token_groups.count}} groups"
+		);
 
 		for group in group_slice {
-			debug!("Group SID: {:?}", group.Sid);
 			if group.Attributes & SE_GROUP_LOGON_ID != 0 {
-				debug!("Found logon SID");
+				event!(name: "security.logon_sid.found", Level::DEBUG, "found logon SID");
 				let mut sid_str: PWSTR = PWSTR::default();
 				ConvertSidToStringSidW(group.Sid, &mut sid_str).ok()?;
 				let _sid_mem = LocalMem(HANDLE(sid_str.0.cast()));
-				debug!("Converted SID to string: {:?}", sid_str);
 				return Ok(sid_str.to_string()?);
 			}
 		}
-		error!("Logon SID not found");
+		event!(name: "security.logon_sid.missing", Level::ERROR, "logon SID not found");
 		Err(WIN32_ERROR(ERROR_NOT_FOUND as u32).into())
 	}
 }
@@ -124,6 +130,21 @@ pub(crate) fn logon_sid() -> Result<String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::test_log::capture_logs;
+
+	#[test]
+	fn logon_sid_stays_out_of_logs() {
+		let sid = logon_sid().expect("logon SID");
+		let sddl = pipe_sddl(&sid);
+		let logs = capture_logs(|| {
+			logon_sid().expect("logon SID");
+			SecurityAttributes::from_sddl(&sddl).expect("security attributes");
+			let pipe = crate::pipe_name("redaction", std::process::id() as usize);
+			drop(crate::Bridge::new(pipe, || Ok(std::io::sink())).expect("bridge"));
+		});
+		assert!(!logs.is_empty(), "no events captured");
+		assert!(!logs.contains(&sid), "logon SID in logs:\n{logs}");
+	}
 
 	#[test]
 	fn test_security_attributes_from_sddl_valid() {

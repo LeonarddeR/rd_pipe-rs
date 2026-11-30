@@ -13,7 +13,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::os::windows::io::{AsRawHandle, HandleOrNull, OwnedHandle};
-use tracing::error;
+use tracing::{Level, event};
 use windows_core::{Error, Result, WIN32_ERROR};
 
 use crate::bindings::Windows::Win32::{
@@ -42,7 +42,11 @@ impl Shutdown {
 
 	pub fn signal(&self) {
 		if let Err(e) = unsafe { SetEvent(HANDLE(self.event.as_raw_handle())) }.ok() {
-			error!("Failed to signal shutdown event: {}", e);
+			event!(
+				name: "shutdown.signal.failure", Level::ERROR,
+				error.message = %e,
+				"signalling shutdown event failed: {{error.message}}"
+			);
 		}
 	}
 
@@ -56,7 +60,11 @@ impl Shutdown {
 			WAIT_OBJECT_0 => true,
 			WAIT_TIMEOUT => false,
 			_ => {
-				error!("Wait on shutdown event failed: {}", Error::from_thread());
+				event!(
+					name: "shutdown.wait.failure", Level::ERROR,
+					error.message = %Error::from_thread(),
+					"waiting on shutdown event failed: {{error.message}}"
+				);
 				true
 			}
 		}

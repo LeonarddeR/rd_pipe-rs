@@ -61,6 +61,8 @@ mod mock;
 mod overlapped;
 pub mod registration;
 mod security;
+#[cfg(test)]
+mod test_log;
 
 #[doc(inline)]
 pub use bridge::{Bridge, pipe_name};

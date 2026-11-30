@@ -39,7 +39,7 @@ use core::{ffi::c_void, str::FromStr};
 use rd_pipe_core::registration::{self, Flags};
 use rd_pipe_core::{CLSID, config};
 use std::panic;
-use tracing::{debug, error, instrument, trace};
+use tracing::{Level, event, instrument};
 use windows_core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, PWSTR};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
@@ -67,23 +67,42 @@ pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_vo
 				.with_max_level(log_level)
 				.init();
 			panic::set_hook(Box::new(|info| {
-				error!("{:?}", info);
+				let location = info.location();
+				event!(
+					name: "dll.panic.caught",
+					Level::ERROR,
+					exception.message = ?info.payload_as_str().unwrap_or("non-string panic payload"),
+					code.filepath = location.map(|l| display(l.file())),
+					code.lineno = location.map(panic::Location::line),
+					"panic: {{exception.message}}"
+				);
 			}));
-			trace!(
-				"DllMain: DLL_PROCESS_ATTACH, arch {}, logging at level {}",
-				std::env::consts::ARCH,
-				log_level
+			event!(
+				name: "dll.process.attach",
+				Level::TRACE,
+				host.arch = std::env::consts::ARCH,
+				logging.level = %log_level,
+				"DLL_PROCESS_ATTACH on {{host.arch}}, logging at level {{logging.level}}"
 			);
 			match unsafe { DisableThreadLibraryCalls(hinst) }.ok() {
-				Ok(()) => trace!("Disabled thread library calls"),
+				Ok(()) => event!(
+					name: "dll.thread_calls.disabled",
+					Level::TRACE,
+					"disabled thread library calls"
+				),
 				Err(e) => {
-					error!("Failed to disable thread library calls: {:?}", e);
+					event!(
+						name: "dll.thread_calls.failure",
+						Level::ERROR,
+						error.message = %e,
+						"disabling thread library calls failed: {{error.message}}"
+					);
 					return false.into();
 				}
 			};
 		}
 		DLL_PROCESS_DETACH => {
-			debug!("DllMain: DLL_PROCESS_DETACH");
+			event!(name: "dll.process.detach", Level::DEBUG, "DLL_PROCESS_DETACH");
 		}
 		_ => {}
 	}
@@ -99,7 +118,7 @@ pub unsafe extern "system" fn DllGetClassObject(
 	riid: *const GUID,
 	ppv: *mut *mut c_void,
 ) -> HRESULT {
-	debug!("DllGetClassObject called");
+	event!(name: "dll.get_class_object.start", Level::DEBUG, "DllGetClassObject called");
 	if !ppv.is_null() {
 		unsafe { *ppv = core::ptr::null_mut() };
 	}
@@ -109,16 +128,26 @@ pub unsafe extern "system" fn DllGetClassObject(
 	let clsid = unsafe { *rclsid };
 	let iid = unsafe { *riid };
 	if clsid != GUID::from_u128(CLSID) {
-		error!("DllGetClassObject called for unknown class: {:?}", clsid);
+		event!(
+			name: "dll.get_class_object.unknown_class",
+			Level::ERROR,
+			com.clsid = ?clsid,
+			"DllGetClassObject called for unknown class {{com.clsid}}"
+		);
 		return CLASS_E_CLASSNOTAVAILABLE;
 	}
 	if iid != IClassFactory::IID {
-		error!("DllGetClassObject called for unknown interface: {:?}", iid);
+		event!(
+			name: "dll.get_class_object.unknown_interface",
+			Level::ERROR,
+			com.iid = ?iid,
+			"DllGetClassObject called for unknown interface {{com.iid}}"
+		);
 		return E_UNEXPECTED;
 	}
-	trace!("Constructing class factory");
+	event!(name: "dll.get_class_object.factory", Level::TRACE, "constructing class factory");
 	let factory: IClassFactory = ClassFactory.into();
-	trace!("Setting result pointer to class factory");
+	event!(name: "dll.get_class_object.success", Level::TRACE, "returning class factory");
 	unsafe { *ppv = factory.into_raw() };
 	S_OK
 }
@@ -136,7 +165,14 @@ fn module_path() -> windows_core::Result<String> {
 		)
 	}
 	.ok()
-	.inspect_err(|e| error!("Error calling GetModuleHandleExW: {}", e))?;
+	.inspect_err(|e| {
+		event!(
+			name: "dll.module_handle.failure",
+			Level::ERROR,
+			error.message = %e,
+			"GetModuleHandleExW failed: {{error.message}}"
+		);
+	})?;
 	let mut file_name = vec![0u16; 256];
 	loop {
 		let len = unsafe {
@@ -144,7 +180,12 @@ fn module_path() -> windows_core::Result<String> {
 		} as usize;
 		if len == 0 {
 			let e = Error::from_thread();
-			error!("Error calling GetModuleFileNameW: {}", e);
+			event!(
+				name: "dll.module_path.failure",
+				Level::ERROR,
+				error.message = %e,
+				"GetModuleFileNameW failed: {{error.message}}"
+			);
 			return Err(e);
 		}
 		if len < file_name.len() {
@@ -152,7 +193,13 @@ fn module_path() -> windows_core::Result<String> {
 		}
 		if file_name.len() >= MAX_MODULE_PATH {
 			let e = Error::from_thread();
-			error!("Module path exceeds {} characters: {}", MAX_MODULE_PATH, e);
+			event!(
+				name: "dll.module_path.too_long",
+				Level::ERROR,
+				file.path_limit = MAX_MODULE_PATH,
+				error.message = %e,
+				"module path exceeds {{file.path_limit}} characters: {{error.message}}"
+			);
 			return Err(e);
 		}
 		file_name.resize((file_name.len() * 2).min(MAX_MODULE_PATH), 0);
@@ -163,37 +210,51 @@ fn module_path() -> windows_core::Result<String> {
 #[instrument]
 pub extern "system" fn DllInstall(install: BOOL, cmd_line: PCWSTR) -> HRESULT {
 	let install = install.as_bool();
-	debug!("DllInstall called");
+	event!(name: "install.run.start", Level::DEBUG, "DllInstall called");
 	if cmd_line.is_null() {
-		error!("No command line provided");
+		event!(name: "install.args.missing", Level::ERROR, "no command line provided");
 		return E_INVALIDARG;
 	}
 	let arguments: String = match unsafe { cmd_line.to_string() } {
 		Ok(s) => {
-			trace!("Command line has: {}", &s);
+			event!(
+				name: "install.args.parsed",
+				Level::TRACE,
+				install.args = %s,
+				"command line: {{install.args}}"
+			);
 			s
 		}
 		Err(e) => {
-			error!("Couldn't convert arguments from PCWSTR: {}", e);
+			event!(
+				name: "install.args.invalid",
+				Level::ERROR,
+				error.message = %e,
+				"converting the command line failed: {{error.message}}"
+			);
 			return E_INVALIDARG;
 		}
 	};
 	if arguments.is_empty() {
-		error!("No arguments provided");
+		event!(name: "install.args.empty", Level::ERROR, "no arguments provided");
 		return E_INVALIDARG;
 	}
 	let arguments: Vec<&str> = arguments.split(' ').collect();
 	let flags = Flags::parse(arguments[0]);
 	#[cfg(not(target_arch = "x86"))]
 	if flags.citrix {
-		error!("Citrix registration not supported for non-X86 builds");
+		event!(
+			name: "install.citrix.unsupported",
+			Level::ERROR,
+			"Citrix registration is only supported in x86 builds"
+		);
 		return E_INVALIDARG;
 	}
 	let scope_hkey = if flags.local_machine { LOCAL_MACHINE } else { CURRENT_USER };
 	if install {
 		if flags.com_server {
 			if arguments.len() == 1 {
-				error!("No channel names provided");
+				event!(name: "install.channels.missing", Level::ERROR, "no channel names provided");
 				return E_INVALIDARG;
 			}
 			let path_string = match module_path() {
@@ -203,20 +264,35 @@ pub extern "system" fn DllInstall(install: BOOL, cmd_line: PCWSTR) -> HRESULT {
 			if let Err(e) =
 				registration::add_inproc_server(scope_hkey, &path_string, &arguments[1..])
 			{
-				error!("Error calling add_inproc_server: {}", e);
+				event!(
+					name: "install.inproc_server.failure",
+					Level::ERROR,
+					error.message = %e,
+					"registering the COM in-process server failed: {{error.message}}"
+				);
 				return HRESULT(e.hresult());
 			}
 		}
 		if flags.msts
 			&& let Err(e) = registration::add_msts(scope_hkey)
 		{
-			error!("Error calling add_msts: {}", e);
+			event!(
+				name: "install.msts.failure",
+				Level::ERROR,
+				error.message = %e,
+				"registering the Remote Desktop client add-in failed: {{error.message}}"
+			);
 			return HRESULT(e.hresult());
 		}
 		#[cfg(target_arch = "x86")]
 		if flags.citrix {
 			if let Err(e) = registration::add_citrix(scope_hkey) {
-				error!("Error calling add_citrix: {}", e);
+				event!(
+					name: "install.citrix.failure",
+					Level::ERROR,
+					error.message = %e,
+					"registering the Citrix module failed: {{error.message}}"
+				);
 				return HRESULT(e.hresult());
 			}
 		}
@@ -224,20 +300,35 @@ pub extern "system" fn DllInstall(install: BOOL, cmd_line: PCWSTR) -> HRESULT {
 		#[cfg(target_arch = "x86")]
 		if flags.citrix {
 			if let Err(e) = registration::remove_citrix(scope_hkey) {
-				error!("Error calling remove_citrix: {}", e);
+				event!(
+					name: "uninstall.citrix.failure",
+					Level::ERROR,
+					error.message = %e,
+					"removing the Citrix module failed: {{error.message}}"
+				);
 				return HRESULT(e.hresult());
 			}
 		}
 		if flags.msts
 			&& let Err(e) = registration::remove_msts(scope_hkey)
 		{
-			error!("Error calling remove_msts: {}", e);
+			event!(
+				name: "uninstall.msts.failure",
+				Level::ERROR,
+				error.message = %e,
+				"removing the Remote Desktop client add-in failed: {{error.message}}"
+			);
 			return HRESULT(e.hresult());
 		}
 		if flags.com_server
 			&& let Err(e) = registration::remove_inproc_server(scope_hkey)
 		{
-			error!("Error calling remove_inproc_server: {}", e);
+			event!(
+				name: "uninstall.inproc_server.failure",
+				Level::ERROR,
+				error.message = %e,
+				"removing the COM in-process server failed: {{error.message}}"
+			);
 			return HRESULT(e.hresult());
 		}
 	}

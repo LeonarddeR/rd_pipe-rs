@@ -12,6 +12,7 @@ Unit tests cover the following modules. The registry writes in `crates/rd_pipe_c
 - **SDDL conversion**: valid SDDL strings convert to a security descriptor; invalid ones fail
 - **Logon SID**: `logon_sid` returns a logon session SID (`S-1-5-5-X-Y`)
 - **Pipe SDDL**: grants read/write to the logon SID only, never `GA`, and carries the medium integrity label
+- **Redaction**: no TRACE event emitted while reading the logon SID or building the pipe security attributes contains the SID
 
 ### 2. Bridge Module (`crates/rd_pipe_core/src/bridge.rs`)
 - **Synchronous completion**: `run_overlapped` consumes a synchronous completion without waiting
@@ -247,13 +248,13 @@ Tests run automatically on:
 ## Test Metrics
 
 Current test coverage by module:
-- `security.rs`: unit tests (SDDL conversion, logon SID, pipe SDDL)
+- `security.rs`: unit tests (SDDL conversion, logon SID, pipe SDDL, SID redaction)
 - `overlapped.rs`: unit tests (overlapped completion, shutdown cancellation, shutdown signal)
 - `bridge.rs`: unit tests (synchronous overlapped completion, disconnect classification)
 - `registration.rs`: unit tests (flag parsing)
 - `class_factory.rs`: unit tests (LockServer)
 
-**Total**: 16 unit tests + 29 integration tests covering core functionality and end-to-end COM/pipe lifecycle
+**Total**: 17 unit tests + 29 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
 - `crates/rd_pipe_core/tests/bridge.rs`: 2 integration tests (no client, data both ways with flow control)
 - `crates/rd_pipe_core/tests/bridge_mock.rs`: 4 integration tests (connect retry, short write, write failure, read failure)

@@ -13,7 +13,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use core::{ffi::c_void, fmt, mem::transmute, ptr::null_mut};
-use tracing::{debug, instrument, trace};
+use tracing::{Level, event, instrument};
 use windows_core::{BOOL, Error, GUID, IUnknown, Interface as _, Result, implement};
 
 use crate::bindings::Windows::Win32::{
@@ -50,19 +50,24 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 			return Err(Error::from(E_POINTER));
 		}
 		let riid = unsafe { *iid };
-		trace!("Object with type {:?} requested", riid);
+		event!(
+			name: "class_factory.create.requested",
+			Level::TRACE,
+			com.iid = ?riid,
+			"object with interface {{com.iid}} requested"
+		);
 		if outer.is_some() {
 			return Err(Error::from(CLASS_E_NOAGGREGATION));
 		}
-		debug!("Creating plugin instance");
+		event!(name: "class_factory.create.start", Level::DEBUG, "creating plugin instance");
 		match riid {
 			IUnknown::IID => {
-				trace!("Requested IUnknown");
+				event!(name: "class_factory.create.iunknown", Level::TRACE, "IUnknown requested");
 				let plugin: IUnknown = Plugin::new().into();
 				*robject = unsafe { transmute::<IUnknown, *mut c_void>(plugin) };
 			}
 			IWTSPlugin::IID => {
-				trace!("Requested IWTSPlugin");
+				event!(name: "class_factory.create.iwtsplugin", Level::TRACE, "IWTSPlugin requested");
 				let plugin: IWTSPlugin = Plugin::new().into();
 				*robject = unsafe { transmute::<IWTSPlugin, *mut c_void>(plugin) };
 			}

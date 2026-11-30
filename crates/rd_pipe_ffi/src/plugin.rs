@@ -16,7 +16,7 @@ use core::slice;
 use rd_pipe_core::{Bridge, config, pipe_name};
 use std::fmt;
 use std::io;
-use tracing::{debug, error, info, instrument, trace};
+use tracing::{Level, event, instrument};
 use windows_core::{
 	AgileReference, BOOL, BSTR, Error, HRESULT, Interface, OutRef, Result, implement,
 };
@@ -49,7 +49,12 @@ impl Plugin {
 		channel_mgr: &IWTSVirtualChannelManager,
 		channel_name: String,
 	) -> Result<IWTSListener> {
-		debug!("Creating listener with name {}", channel_name);
+		event!(
+			name: "plugin.listener.create",
+			Level::DEBUG,
+			channel.name = %channel_name,
+			"creating listener for channel {{channel.name}}"
+		);
 		let callback: IWTSListenerCallback = ListenerCallback::new(channel_name.clone()).into();
 		let name = format!("{channel_name}\0");
 		unsafe { channel_mgr.CreateListener(name.as_ptr().cast(), 0, &callback) }
@@ -71,13 +76,17 @@ impl IWTSPlugin_Impl for Plugin_Impl {
 		let channel_mgr = match pchannelmgr.as_ref() {
 			Some(m) => m,
 			None => {
-				error!("No pchannelmgr given when initializing");
+				event!(
+					name: "plugin.initialize.no_manager",
+					Level::ERROR,
+					"no channel manager given to Initialize"
+				);
 				return Err(Error::from(E_UNEXPECTED));
 			}
 		};
 		let channels = config::channel_names(&[CURRENT_USER, LOCAL_MACHINE]);
 		if channels.is_empty() {
-			error!("No channels in registry");
+			event!(name: "plugin.initialize.no_channels", Level::ERROR, "no channel names configured");
 			return Err(Error::from(E_UNEXPECTED));
 		}
 		for channel_name in channels {
@@ -87,17 +96,22 @@ impl IWTSPlugin_Impl for Plugin_Impl {
 	}
 
 	fn Connected(&self) -> Result<()> {
-		info!("Client connected");
+		event!(name: "plugin.client.connected", Level::INFO, "client connected");
 		Ok(())
 	}
 
 	fn Disconnected(&self, dwdisconnectcode: u32) -> Result<()> {
-		info!("Client disconnected with {}", dwdisconnectcode);
+		event!(
+			name: "plugin.client.disconnected",
+			Level::INFO,
+			rdp.disconnect_code = dwdisconnectcode,
+			"client disconnected with code {{rdp.disconnect_code}}"
+		);
 		Ok(())
 	}
 
 	fn Terminated(&self) -> Result<()> {
-		info!("Client terminated");
+		event!(name: "plugin.client.terminated", Level::INFO, "client terminated");
 		Ok(())
 	}
 }
@@ -130,7 +144,12 @@ impl IWTSListenerCallback_Impl for ListenerCallback_Impl {
 		pbaccept: *mut BOOL,
 		ppcallback: OutRef<'_, IWTSVirtualChannelCallback>,
 	) -> Result<()> {
-		debug!("Creating new callback for channel with name {}", &self.name);
+		event!(
+			name: "listener.channel.open",
+			Level::DEBUG,
+			channel.name = %self.name,
+			"channel {{channel.name}} opened"
+		);
 		let channel = match pchannel.as_ref() {
 			Some(c) => c,
 			None => return Err(Error::from(E_UNEXPECTED)),
@@ -140,10 +159,15 @@ impl IWTSListenerCallback_Impl for ListenerCallback_Impl {
 		}
 		let pbaccept = unsafe { &mut *pbaccept };
 		*pbaccept = BOOL::from(true);
-		debug!("Creating callback");
+		event!(name: "listener.callback.create", Level::DEBUG, "creating channel callback");
 		let callback: IWTSVirtualChannelCallback =
 			ChannelCallback::new(channel, &self.name)?.into();
-		trace!("Callback {:?} created", callback);
+		event!(
+			name: "listener.callback.created",
+			Level::TRACE,
+			com.callback = ?callback,
+			"channel callback {{com.callback}} created"
+		);
 		ppcallback.write(callback.into())?;
 		Ok(())
 	}
@@ -157,7 +181,12 @@ impl MtaGuard {
 		match unsafe { CoIncrementMTAUsage() } {
 			Ok(cookie) => Some(Self(cookie)),
 			Err(e) => {
-				error!("CoIncrementMTAUsage failed: {}", e);
+				event!(
+					name: "mta.increment.failure",
+					Level::ERROR,
+					error.message = %e,
+					"CoIncrementMTAUsage failed: {{error.message}}"
+				);
 				None
 			}
 		}
@@ -210,7 +239,12 @@ impl ChannelCallback {
 	pub fn new(channel: &IWTSVirtualChannel, channel_name: &str) -> Result<Self> {
 		let pipe = pipe_name(channel_name, channel.as_raw() as usize);
 		let channel_agile = AgileReference::new(channel)?;
-		debug!("Constructing the callback");
+		event!(
+			name: "channel.callback.create",
+			Level::DEBUG,
+			pipe.name = %pipe,
+			"creating callback for pipe {{pipe.name}}"
+		);
 		let bridge =
 			Bridge::new(pipe, move || ChannelWriter::new(&channel_agile)).map_err(com_error)?;
 		Ok(Self { bridge })
@@ -225,9 +259,13 @@ impl fmt::Debug for ChannelCallback_Impl {
 
 impl IWTSVirtualChannelCallback_Impl for ChannelCallback_Impl {
 	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	#[instrument(skip(self))]
 	fn OnDataReceived(&self, cbsize: u32, pbuffer: *const u8) -> Result<()> {
-		debug!("Data received, buffer has size {}", cbsize);
+		event!(
+			name: "channel.data.received",
+			Level::TRACE,
+			channel.bytes = cbsize,
+			"received {{channel.bytes}} bytes from channel"
+		);
 		if cbsize == 0 {
 			return Ok(());
 		}

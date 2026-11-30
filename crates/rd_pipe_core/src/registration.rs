@@ -27,7 +27,8 @@
 //! - The Citrix module (x86 only) lives under
 //!   `SOFTWARE\Citrix\ICA Client\Engine\Configuration\Advanced\Modules`.
 
-use tracing::{debug, instrument, trace};
+use std::fmt;
+use tracing::{Level, event, instrument};
 use windows_core::GUID;
 use windows_registry::{Key, Transaction};
 
@@ -93,35 +94,66 @@ pub(crate) fn clsid_key() -> String {
 	format!(r"{COM_CLS_FOLDER}\{}", clsid_braced())
 }
 
+/// Logs a value write at TRACE.
+fn trace_set_value(value: &str) {
+	event!(name: "registration.value.set", Level::TRACE, registry.value = value, "setting value {{registry.value}}");
+}
+
+/// Logs a key creation at TRACE.
+fn trace_create_key(key: &dyn fmt::Display) {
+	event!(name: "registration.key.create", Level::TRACE, registry.key = %key, "creating key {{registry.key}}");
+}
+
+/// Logs a key open at TRACE.
+fn trace_open_key(key: &dyn fmt::Display) {
+	event!(name: "registration.key.open", Level::TRACE, registry.key = %key, "opening key {{registry.key}}");
+}
+
+/// Logs a key tree removal at TRACE.
+fn trace_remove_tree(key: &dyn fmt::Display) {
+	event!(name: "registration.key.remove_tree", Level::TRACE, registry.key = %key, "removing key tree {{registry.key}}");
+}
+
 /// Registers the COM in-process server at `dll_path` with its channel names.
 ///
 /// # Errors
 ///
 /// Returns an error if a key or value cannot be written or the transaction
 /// cannot be committed.
-#[instrument]
+#[instrument(
+	skip_all,
+	fields(
+		parent_key = ?parent_key,
+		file.name = %std::path::Path::new(dll_path).file_name().unwrap_or_default().display(),
+		channel.names = ?channel_names,
+	)
+)]
 pub fn add_inproc_server(
 	parent_key: &Key,
 	dll_path: &str,
 	channel_names: &[&str],
 ) -> Result<(), Error> {
-	debug!("add_inproc_server called");
-	trace!("Creating transaction");
+	event!(
+		name: "registration.inproc_server.add",
+		Level::DEBUG,
+		"adding COM in-process server registration"
+	);
+	event!(name: "registration.transaction.create", Level::TRACE, "creating registry transaction");
 	let t = Transaction::new()?;
 	let key_path = clsid_key();
-	trace!("Creating {}", &key_path);
+	trace_create_key(&key_path);
 	let key = parent_key.options().write().create().transaction(&t).open(&key_path)?;
-	trace!("Setting default value");
+	event!(name: "registration.value.set_default", Level::TRACE, "setting default value");
 	key.set_string("", RD_PIPE_PLUGIN_NAME)?;
-	trace!("Setting {}", COM_CLS_CHANNEL_NAMES_VALUE_NAME);
+	trace_set_value(COM_CLS_CHANNEL_NAMES_VALUE_NAME);
 	key.set_multi_string(COM_CLS_CHANNEL_NAMES_VALUE_NAME, channel_names)?;
-	trace!("Creating {}\\{}", &key_path, &COM_IMPROC_SERVER_FOLDER_NAME);
+	trace_create_key(&format_args!(r"{key_path}\{COM_IMPROC_SERVER_FOLDER_NAME}"));
 	let key = key.options().write().create().transaction(&t).open(COM_IMPROC_SERVER_FOLDER_NAME)?;
-	trace!("Setting default value");
+	event!(name: "registration.value.set_default", Level::TRACE, "setting default value");
 	key.set_string("", dll_path)?;
-	trace!("Setting threading model value");
+	trace_set_value("ThreadingModel");
 	key.set_string("ThreadingModel", "Free")?;
-	trace!("Committing transaction");
+	event!(name: "registration.transaction.commit", Level::TRACE, "committing registry transaction");
 	Ok(t.commit()?)
 }
 
@@ -142,17 +174,21 @@ pub fn remove_inproc_server(parent_key: &Key) -> Result<(), Error> {
 /// cannot be committed.
 #[instrument]
 pub fn add_msts(parent_key: &Key) -> Result<(), Error> {
-	debug!("add_msts called");
-	trace!("Creating transaction");
+	event!(
+		name: "registration.msts.add",
+		Level::DEBUG,
+		"adding Remote Desktop client add-in registration"
+	);
+	event!(name: "registration.transaction.create", Level::TRACE, "creating registry transaction");
 	let t = Transaction::new()?;
 	let key_path = format!(r"{}\{}", TS_ADD_INS_FOLDER, TS_ADD_IN_RD_PIPE_FOLDER_NAME);
-	trace!("Creating {}", &key_path);
+	trace_create_key(&key_path);
 	let key = parent_key.options().write().create().transaction(&t).open(&key_path)?;
-	trace!("Setting value {}", TS_ADD_IN_NAME_VALUE_NAME);
+	trace_set_value(TS_ADD_IN_NAME_VALUE_NAME);
 	key.set_string(TS_ADD_IN_NAME_VALUE_NAME, clsid_braced())?;
-	trace!("Setting value {}", TS_ADD_IN_VIEW_ENABLED_VALUE_NAME);
+	trace_set_value(TS_ADD_IN_VIEW_ENABLED_VALUE_NAME);
 	key.set_u32(TS_ADD_IN_VIEW_ENABLED_VALUE_NAME, 1)?;
-	trace!("Committing transaction");
+	event!(name: "registration.transaction.commit", Level::TRACE, "committing registry transaction");
 	Ok(t.commit()?)
 }
 
@@ -167,10 +203,15 @@ pub fn remove_msts(parent_key: &Key) -> Result<(), Error> {
 
 #[instrument]
 fn delete_key(parent_key: &Key, reg_path: &str, sub_key: &str) -> Result<(), Error> {
-	debug!("delete_key called");
-	trace!("Opening {}", &reg_path);
+	event!(
+		name: "registration.key.delete",
+		Level::DEBUG,
+		registry.key = %format_args!(r"{reg_path}\{sub_key}"),
+		"deleting key {{registry.key}}"
+	);
+	trace_open_key(&reg_path);
 	let key = parent_key.options().read().write().open(reg_path)?;
-	trace!("Deleting {}\\{}", &reg_path, &sub_key);
+	trace_remove_tree(&format_args!(r"{reg_path}\{sub_key}"));
 	Ok(key.remove_tree(sub_key)?)
 }
 
@@ -183,30 +224,40 @@ fn delete_key(parent_key: &Key, reg_path: &str, sub_key: &str) -> Result<(), Err
 #[cfg(target_arch = "x86")]
 #[instrument]
 pub fn add_citrix(parent_key: &Key) -> Result<(), Error> {
-	debug!("add_citrix called");
-	trace!("Creating transaction");
+	event!(name: "registration.citrix.add", Level::DEBUG, "adding Citrix module registration");
+	event!(name: "registration.transaction.create", Level::TRACE, "creating registry transaction");
 	let t = Transaction::new()?;
-	trace!("Opening {}", CTX_MODULES_FOLDER);
+	trace_open_key(&CTX_MODULES_FOLDER);
 	let modules_key = parent_key.options().read().transaction(&t).open(CTX_MODULES_FOLDER)?;
 	let key_name = format!("DVCPlugin_{}", RD_PIPE_PLUGIN_NAME);
-	trace!("Creating {}", &key_name);
+	trace_create_key(&key_name);
 	let key = modules_key.options().read().write().create().transaction(&t).open(key_name)?;
-	trace!("Setting value DvcNames");
+	trace_set_value("DvcNames");
 	key.set_string("DvcNames", RD_PIPE_PLUGIN_NAME)?;
-	trace!("Setting value PluginClassId");
+	trace_set_value("PluginClassId");
 	key.set_string("PluginClassId", clsid_braced())?;
-	trace!("Opening DVCAdapter key");
+	trace_open_key(&"DVCAdapter");
 	let key = modules_key.options().read().write().transaction(&t).open("DVCAdapter")?;
 	let plugins: String = key.get_string(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME)?;
-	trace!("Current plugins under DVC adapter: {}", &plugins);
+	event!(
+		name: "registration.citrix.plugins",
+		Level::TRACE,
+		registry.data = %plugins,
+		"current DVC adapter plugins: {{registry.data}}"
+	);
 	let mut plugins_list = plugins.split(',').collect::<Vec<&str>>();
 	if !plugins_list.contains(&RD_PIPE_PLUGIN_NAME) {
-		debug!("Adding {} to {:?}", &RD_PIPE_PLUGIN_NAME, &plugins_list);
+		event!(
+			name: "registration.citrix.plugin_add",
+			Level::DEBUG,
+			registry.data = ?plugins_list,
+			"adding RdPipe to DVC adapter plugins {{registry.data}}"
+		);
 		plugins_list.push(RD_PIPE_PLUGIN_NAME);
-		trace!("Setting value {}", CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME);
+		trace_set_value(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME);
 		key.set_string(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME, plugins_list.join(","))?;
 	}
-	trace!("Committing transaction");
+	event!(name: "registration.transaction.commit", Level::TRACE, "committing registry transaction");
 	Ok(t.commit()?)
 }
 
@@ -219,27 +270,37 @@ pub fn add_citrix(parent_key: &Key) -> Result<(), Error> {
 #[cfg(target_arch = "x86")]
 #[instrument]
 pub fn remove_citrix(parent_key: &Key) -> Result<(), Error> {
-	debug!("remove_citrix called");
-	trace!("Creating transaction");
+	event!(name: "registration.citrix.remove", Level::DEBUG, "removing Citrix module registration");
+	event!(name: "registration.transaction.create", Level::TRACE, "creating registry transaction");
 	let t = Transaction::new()?;
-	trace!("Opening {}", CTX_MODULES_FOLDER);
+	trace_open_key(&CTX_MODULES_FOLDER);
 	let modules_key =
 		parent_key.options().read().write().transaction(&t).open(CTX_MODULES_FOLDER)?;
-	trace!("Opening DVCAdapter key");
+	trace_open_key(&"DVCAdapter");
 	let key = modules_key.options().read().write().transaction(&t).open("DVCAdapter")?;
 	let plugins = key.get_string(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME)?;
-	trace!("Current plugins under DVC adapter: {}", &plugins);
+	event!(
+		name: "registration.citrix.plugins",
+		Level::TRACE,
+		registry.data = %plugins,
+		"current DVC adapter plugins: {{registry.data}}"
+	);
 	let mut plugins_list = plugins.split(',').collect::<Vec<&str>>();
 	if plugins_list.contains(&RD_PIPE_PLUGIN_NAME) {
-		debug!("removing {} from {:?}", &RD_PIPE_PLUGIN_NAME, &plugins_list);
+		event!(
+			name: "registration.citrix.plugin_remove",
+			Level::DEBUG,
+			registry.data = ?plugins_list,
+			"removing RdPipe from DVC adapter plugins {{registry.data}}"
+		);
 		plugins_list.retain(|s| s != &RD_PIPE_PLUGIN_NAME);
-		trace!("Setting value {}", CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME);
+		trace_set_value(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME);
 		key.set_string(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME, plugins_list.join(","))?;
 	}
 	let key_name = format!("DVCPlugin_{}", RD_PIPE_PLUGIN_NAME);
-	trace!("Deleting {}", &key_name);
+	trace_remove_tree(&key_name);
 	modules_key.remove_tree(key_name)?;
-	trace!("Committing transaction");
+	event!(name: "registration.transaction.commit", Level::TRACE, "committing registry transaction");
 	Ok(t.commit()?)
 }
 
