@@ -1,8 +1,6 @@
 // Copyright (C) 2026 Leonard de Ruijter
 // Shared helpers for the rd_pipe_core integration tests.
 
-#![allow(dead_code)]
-
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -18,7 +18,7 @@ use parking_lot::{Condvar, Mutex};
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows_core::WIN32_ERROR;
 
 use crate::bindings::Windows::Win32::{ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED};
@@ -54,6 +54,15 @@ struct Inner {
 	changed: Condvar,
 }
 
+impl Inner {
+	/// Applies `change` to the state under the lock, then wakes every waiter.
+	fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
+		let result = change(&mut self.state.lock());
+		self.changed.notify_all();
+		result
+	}
+}
+
 /// Controls the mocked pipe of a [`Bridge::new_mocked`](crate::Bridge::new_mocked) bridge.
 ///
 /// It plays the pipe client and injects failures into the bridge's next pipe
@@ -66,7 +75,7 @@ pub struct MockCtrl {
 impl MockCtrl {
 	/// Opens the pipe as a new client; the bridge accepts it when it next waits for one.
 	pub fn connect(&self) {
-		self.update(|s| {
+		self.inner.update(|s| {
 			s.client_waiting = true;
 			s.client_closed = false;
 			s.to_bridge.clear();
@@ -76,30 +85,20 @@ impl MockCtrl {
 
 	/// Writes `data` from the client to the bridge.
 	pub fn write(&self, data: &[u8]) {
-		self.update(|s| s.to_bridge.extend(data));
+		self.inner.update(|s| s.to_bridge.extend(data));
 	}
 
 	/// Returns the bytes the bridge wrote to the client, waiting up to `timeout` for any.
 	#[must_use]
 	pub fn read(&self, timeout: Duration) -> Vec<u8> {
-		let deadline = Instant::now().checked_add(timeout);
 		let mut state = self.inner.state.lock();
-		while state.to_client.is_empty() {
-			match deadline {
-				Some(deadline) => {
-					if self.inner.changed.wait_until(&mut state, deadline).timed_out() {
-						break;
-					}
-				}
-				None => self.inner.changed.wait(&mut state),
-			}
-		}
+		self.inner.changed.wait_while_for(&mut state, |s| s.to_client.is_empty(), timeout);
 		std::mem::take(&mut state.to_client)
 	}
 
 	/// Closes the client's end of the pipe.
 	pub fn disconnect(&self) {
-		self.update(|s| s.client_closed = true);
+		self.inner.update(|s| s.client_closed = true);
 	}
 
 	/// Whether the bridge has a client connected.
@@ -110,27 +109,22 @@ impl MockCtrl {
 
 	/// Makes the bridge's next wait for a client fail.
 	pub fn fail_next_connect(&self) {
-		self.update(|s| s.fail_next_connect = true);
+		self.inner.update(|s| s.fail_next_connect = true);
 	}
 
 	/// Makes the bridge's next read from the client fail.
 	pub fn fail_next_read(&self) {
-		self.update(|s| s.fail_next_read = true);
+		self.inner.update(|s| s.fail_next_read = true);
 	}
 
 	/// Makes the bridge's next write to the client fail.
 	pub fn fail_next_write(&self) {
-		self.update(|s| s.fail_next_write = true);
+		self.inner.update(|s| s.fail_next_write = true);
 	}
 
 	/// Makes the bridge's next write to the client transfer only half of its bytes.
 	pub fn short_next_write(&self) {
-		self.update(|s| s.short_next_write = true);
-	}
-
-	fn update(&self, change: impl FnOnce(&mut State)) {
-		change(&mut self.inner.state.lock());
-		self.inner.changed.notify_all();
+		self.inner.update(|s| s.short_next_write = true);
 	}
 }
 
@@ -203,35 +197,32 @@ impl Pipe {
 	}
 
 	pub(crate) fn write(&self, data: &[u8]) -> PipeIo {
-		let mut state = self.inner.state.lock();
-		let result = if std::mem::take(&mut state.fail_next_write) {
-			failed(ERROR_GEN_FAILURE)
-		} else if !state.connected {
-			failed(ERROR_PIPE_NOT_CONNECTED as u32)
-		} else if state.client_closed {
-			failed(ERROR_NO_DATA as u32)
-		} else {
-			let n = if std::mem::take(&mut state.short_next_write) {
-				data.len() / 2
+		self.inner.update(|state| {
+			if std::mem::take(&mut state.fail_next_write) {
+				failed(ERROR_GEN_FAILURE)
+			} else if !state.connected {
+				failed(ERROR_PIPE_NOT_CONNECTED as u32)
+			} else if state.client_closed {
+				failed(ERROR_NO_DATA as u32)
 			} else {
-				data.len()
-			};
-			state.to_client.extend_from_slice(&data[..n]);
-			PipeIo::Done(n as u32)
-		};
-		drop(state);
-		self.inner.changed.notify_all();
-		result
+				let n = if std::mem::take(&mut state.short_next_write) {
+					data.len() / 2
+				} else {
+					data.len()
+				};
+				state.to_client.extend_from_slice(&data[..n]);
+				PipeIo::Done(n as u32)
+			}
+		})
 	}
 
 	pub(crate) fn disconnect(&self) {
-		let mut state = self.inner.state.lock();
-		state.connected = false;
-		state.client_closed = false;
-		state.to_bridge.clear();
-		state.to_client.clear();
-		drop(state);
-		self.inner.changed.notify_all();
+		self.inner.update(|state| {
+			state.connected = false;
+			state.client_closed = false;
+			state.to_bridge.clear();
+			state.to_client.clear();
+		});
 	}
 }
 

@@ -30,13 +30,14 @@ fn connect_error_is_retried() {
 	assert_eq!(ctrl.read(DEADLINE), b"down");
 }
 
-#[test]
-fn short_write_disconnects_client_and_next_client_is_accepted() {
+/// Injects `fault` into the next write, then checks that the client is
+/// disconnected and that the next client is accepted.
+fn write_fault_disconnects_client(fault: fn(&rd_pipe_core::MockCtrl)) {
 	let (bridge, ctrl, sink) = mocked_bridge();
 	ctrl.connect();
 	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
 
-	ctrl.short_next_write();
+	fault(&ctrl);
 	bridge.send(b"chunk").expect("send");
 	assert!(wait_until(|| !ctrl.is_connected()), "client still connected");
 	assert!(wait_until(|| sink.bytes() == [XON, XOFF]), "no XOFF, got {:?}", sink.bytes());
@@ -46,18 +47,13 @@ fn short_write_disconnects_client_and_next_client_is_accepted() {
 }
 
 #[test]
+fn short_write_disconnects_client_and_next_client_is_accepted() {
+	write_fault_disconnects_client(rd_pipe_core::MockCtrl::short_next_write);
+}
+
+#[test]
 fn write_error_disconnects_client_and_next_client_is_accepted() {
-	let (bridge, ctrl, sink) = mocked_bridge();
-	ctrl.connect();
-	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
-
-	ctrl.fail_next_write();
-	bridge.send(b"chunk").expect("send");
-	assert!(wait_until(|| !ctrl.is_connected()), "client still connected");
-	assert!(wait_until(|| sink.bytes() == [XON, XOFF]), "no XOFF, got {:?}", sink.bytes());
-
-	ctrl.connect();
-	assert!(wait_until(|| sink.bytes() == [XON, XOFF, XON]), "no XON, got {:?}", sink.bytes());
+	write_fault_disconnects_client(rd_pipe_core::MockCtrl::fail_next_write);
 }
 
 #[test]
