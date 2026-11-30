@@ -19,3 +19,11 @@ parking_lot.workspace = true
 tracing = { workspace = true, features = ["std", "attributes"] }
 windows-core = { workspace = true, features = ["std"] }
 windows-registry = { workspace = true, features = ["std"] }
+
+[features]
+# Mocked pipe for tests: Bridge::new_mocked and MockCtrl.
+test-util = []
+
+[[test]]
+name = "bridge_mock"
+required-features = ["test-util"]

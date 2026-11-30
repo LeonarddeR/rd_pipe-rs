@@ -81,7 +81,7 @@ fn write_flow_control<W: Write>(channel: &mut W, byte: u8) -> io::Result<()> {
 
 /// Result of a single overlapped pipe operation.
 #[derive(Debug)]
-enum PipeIo {
+pub(crate) enum PipeIo {
 	Done(u32),
 	Shutdown,
 	Failed(windows_core::Error),
@@ -167,6 +167,48 @@ fn disconnect_pipe(handle: &OwnedHandle, context: &str) {
 	}
 }
 
+/// The pipe instance a bridge serves: a named pipe, or the mocked one.
+#[derive(Debug)]
+enum Pipe {
+	Native(OwnedHandle),
+	#[cfg(feature = "test-util")]
+	Mock(crate::mock::Pipe),
+}
+
+impl Pipe {
+	fn connect(&self, shutdown: &Shutdown, op_event: &OwnedHandle) -> PipeIo {
+		match self {
+			Self::Native(handle) => connect_pipe(handle, shutdown, op_event),
+			#[cfg(feature = "test-util")]
+			Self::Mock(pipe) => pipe.connect(shutdown),
+		}
+	}
+
+	fn read(&self, shutdown: &Shutdown, op_event: &OwnedHandle, buf: &mut [u8]) -> PipeIo {
+		match self {
+			Self::Native(handle) => read_pipe(handle, shutdown, op_event, buf),
+			#[cfg(feature = "test-util")]
+			Self::Mock(pipe) => pipe.read(shutdown, buf),
+		}
+	}
+
+	fn write(&self, shutdown: &Shutdown, op_event: &OwnedHandle, data: &[u8]) -> PipeIo {
+		match self {
+			Self::Native(handle) => write_pipe(handle, shutdown, op_event, data),
+			#[cfg(feature = "test-util")]
+			Self::Mock(pipe) => pipe.write(data),
+		}
+	}
+
+	fn disconnect(&self, context: &str) {
+		match self {
+			Self::Native(handle) => disconnect_pipe(handle, context),
+			#[cfg(feature = "test-util")]
+			Self::Mock(pipe) => pipe.disconnect(),
+		}
+	}
+}
+
 /// Bridges one dynamic virtual channel to one named-pipe instance.
 ///
 /// [`Bridge::new`] creates the pipe instance and starts a pump thread that
@@ -183,7 +225,7 @@ fn disconnect_pipe(handle: &OwnedHandle, context: &str) {
 #[derive(Debug)]
 pub struct Bridge {
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
-	pipe_handle: Weak<OwnedHandle>,
+	pipe: Weak<Pipe>,
 	shutdown: Arc<Shutdown>,
 }
 
@@ -212,8 +254,38 @@ impl Bridge {
 
 		let login_sid = logon_sid().inspect_err(|e| error!("Can't get login sid, {}", e))?;
 		let sddl = pipe_sddl(&login_sid);
-		let handle = Arc::new(create_pipe_instance(&addr, &sddl)?);
-		let pipe_handle = Arc::downgrade(&handle);
+		let handle = create_pipe_instance(&addr, &sddl)?;
+		Self::start(Pipe::Native(handle), addr, connect)
+	}
+
+	/// Creates a bridge on a mocked pipe instance, with the controller for it.
+	///
+	/// No named pipe is created and no logon SID is read. `connect` runs as in
+	/// [`Bridge::new`].
+	///
+	/// # Errors
+	///
+	/// Returns an error if the shutdown event cannot be created, the pump
+	/// thread cannot be spawned or set up, or `connect` fails.
+	#[cfg(feature = "test-util")]
+	pub fn new_mocked<W, F>(connect: F) -> std::result::Result<(Self, crate::MockCtrl), Error>
+	where
+		W: Write + 'static,
+		F: FnOnce() -> io::Result<W> + Send + 'static,
+	{
+		let (pipe, ctrl) = crate::mock::pipe();
+		let bridge = Self::start(Pipe::Mock(pipe), "mock".to_owned(), connect)?;
+		Ok((bridge, ctrl))
+	}
+
+	/// Spawns the pump for `pipe`; the pump and writer threads own the instance.
+	fn start<W, F>(pipe: Pipe, addr: String, connect: F) -> std::result::Result<Self, Error>
+	where
+		W: Write + 'static,
+		F: FnOnce() -> io::Result<W> + Send + 'static,
+	{
+		let pipe = Arc::new(pipe);
+		let weak_pipe = Arc::downgrade(&pipe);
 		let writer_slot = Arc::new(Mutex::new(None));
 		let shutdown = Arc::new(Shutdown::new()?);
 		let (ready_tx, ready_rx) = mpsc::channel();
@@ -223,9 +295,7 @@ impl Bridge {
 			let shutdown = shutdown.clone();
 			thread::Builder::new()
 				.name(format!("rd_pipe pump {addr}"))
-				.spawn(move || {
-					run_pipe_pump(handle, writer_slot, connect, shutdown, addr, ready_tx)
-				})
+				.spawn(move || run_pipe_pump(pipe, writer_slot, connect, shutdown, addr, ready_tx))
 				.inspect_err(|e| error!("Failed to spawn pipe pump thread: {}", e))
 				.map_err(Error::spawn)?;
 		}
@@ -233,7 +303,7 @@ impl Bridge {
 			Error::spawn(io::Error::other("pump thread exited before it was ready"))
 		})??;
 
-		Ok(Self { writer_slot, pipe_handle, shutdown })
+		Ok(Self { writer_slot, pipe: weak_pipe, shutdown })
 	}
 
 	/// Queues `data` for the connected pipe client.
@@ -268,8 +338,8 @@ impl Bridge {
 			writer_lock.take();
 			// The disconnect must stay under the lock: the pump's teardown
 			// take orders the next accept after it.
-			if let Some(handle) = self.pipe_handle.upgrade() {
-				disconnect_pipe(&handle, "stalled client");
+			if let Some(pipe) = self.pipe.upgrade() {
+				pipe.disconnect("stalled client");
 			}
 			return Err(Error::not_connected());
 		}
@@ -337,9 +407,9 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 /// the pump returns without disconnecting: the last handle references drop,
 /// the instance closes, and a still-connected client observes a graceful
 /// end-of-pipe rather than a forced disconnect.
-#[instrument(skip(handle, writer_slot, connect, shutdown, ready))]
+#[instrument(skip(pipe, writer_slot, connect, shutdown, ready))]
 fn run_pipe_pump<W, F>(
-	handle: Arc<OwnedHandle>,
+	pipe: Arc<Pipe>,
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
 	connect: F,
 	shutdown: Arc<Shutdown>,
@@ -370,7 +440,7 @@ fn run_pipe_pump<W, F>(
 	let mut buf = vec![0u8; PIPE_BUFFER_SIZE as usize];
 	while !shutdown.is_signalled() {
 		trace!("Initiate connection to pipe client");
-		match connect_pipe(&handle, &shutdown, &op_event) {
+		match pipe.connect(&shutdown, &op_event) {
 			PipeIo::Done(_) => {}
 			PipeIo::Shutdown => {
 				trace!("Shutdown signalled while awaiting pipe client connection");
@@ -378,7 +448,7 @@ fn run_pipe_pump<W, F>(
 			}
 			PipeIo::Failed(e) => {
 				error!("Error connecting to pipe client: {}", e);
-				disconnect_pipe(&handle, "connect retry");
+				pipe.disconnect("connect retry");
 				if shutdown.wait(100) {
 					trace!("Shutdown signalled during pipe reconnect retry");
 					break;
@@ -413,11 +483,11 @@ fn run_pipe_pump<W, F>(
 			});
 		}
 		let writer_thread = {
-			let writer_handle = handle.clone();
+			let writer_pipe = pipe.clone();
 			let kill = writer_kill.clone();
 			let done = writer_done.clone();
 			match thread::Builder::new().name(format!("rd_pipe writer {addr}")).spawn(move || {
-				run_pipe_writer(writer_handle, receiver, queued_bytes, queued_chunks, kill, done)
+				run_pipe_writer(writer_pipe, receiver, queued_bytes, queued_chunks, kill, done)
 			}) {
 				Ok(t) => t,
 				Err(e) => {
@@ -436,7 +506,7 @@ fn run_pipe_pump<W, F>(
 
 		trace!("Initiating pipe_reader loop");
 		while !shutdown.is_signalled() {
-			match read_pipe(&handle, &shutdown, &op_event, &mut buf) {
+			match pipe.read(&shutdown, &op_event, &mut buf) {
 				PipeIo::Done(0) => {
 					trace!("Zero-byte read from pipe");
 				}
@@ -485,7 +555,7 @@ fn run_pipe_pump<W, F>(
 		}
 		// Client disconnected: reset the instance and accept the next client.
 		trace!("End of pipe_reader loop, reclaiming pipe instance");
-		disconnect_pipe(&handle, "teardown");
+		pipe.disconnect("teardown");
 		if let Err(e) = writer_thread.join() {
 			error!("Pipe writer thread panicked: {:?}", e);
 			break;
@@ -507,7 +577,7 @@ impl Drop for SignalOnDrop {
 /// a write fails; `kill` cancels an in-flight write, `done` is signalled on
 /// every exit.
 fn run_pipe_writer(
-	handle: Arc<OwnedHandle>,
+	pipe: Arc<Pipe>,
 	receiver: Receiver<Vec<u8>>,
 	queued_bytes: Arc<AtomicUsize>,
 	queued_chunks: Arc<AtomicUsize>,
@@ -519,19 +589,19 @@ fn run_pipe_writer(
 		Ok(e) => e,
 		Err(e) => {
 			error!("Can't create writer op event: {}", e);
-			disconnect_pipe(&handle, "writer event failure");
+			pipe.disconnect("writer event failure");
 			return;
 		}
 	};
 	while let Ok(chunk) = receiver.recv() {
 		queued_bytes.fetch_sub(chunk.len(), Ordering::Relaxed);
 		queued_chunks.fetch_sub(1, Ordering::Relaxed);
-		match write_pipe(&handle, &kill, &op_event, &chunk) {
+		match pipe.write(&kill, &op_event, &chunk) {
 			PipeIo::Done(n) => {
 				trace!("Wrote {} bytes to pipe", n);
 				if (n as usize) != chunk.len() {
 					error!("Partial pipe write: {} of {} bytes", n, chunk.len());
-					disconnect_pipe(&handle, "partial write");
+					pipe.disconnect("partial write");
 					break;
 				}
 			}
@@ -544,7 +614,7 @@ fn run_pipe_writer(
 					info!("Pipe write target gone: {}", e);
 				} else {
 					error!("Error writing to pipe: {}", e);
-					disconnect_pipe(&handle, "write failure");
+					pipe.disconnect("write failure");
 				}
 				break;
 			}
