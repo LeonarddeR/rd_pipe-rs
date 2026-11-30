@@ -33,7 +33,9 @@ use crate::bindings::Windows::Win32::{
 use crate::overlapped::{OverlappedWait, Shutdown, create_event, run_overlapped};
 use crate::security::{SecurityAttributes, logon_sid, pipe_sddl};
 
+/// Path prefix of every pipe name; [`pipe_name`] appends the channel name and an id.
 const PIPE_NAME_PREFIX: &str = r"\\.\pipe\RDPipe";
+/// Size of the pipe's in and out buffers and of one read from the pipe client, in bytes.
 const PIPE_BUFFER_SIZE: u32 = 64 * 1024;
 /// Queued channel→pipe backlog (bytes) at which the client is considered
 /// stalled. Checked before admission, so a single chunk of any size still
@@ -47,8 +49,12 @@ const WRITE_QUEUE_MAX_CHUNKS: usize = 65536;
 /// client before the in-flight write is cancelled.
 const DRAIN_TIMEOUT_MS: u32 = 2000;
 
+/// Byte written to the channel when a pipe client connects (ASCII XON).
 const MSG_XON: u8 = 0x11;
+/// Byte written to the channel when a pipe client disconnects (ASCII XOFF).
 const MSG_XOFF: u8 = 0x13;
+/// Delay before the pump retries a failed client connect, in milliseconds.
+const CONNECT_RETRY_MS: u32 = 100;
 
 /// Returns the named-pipe path for a channel; `id` tells channels with the same name apart.
 #[must_use]
@@ -564,7 +570,7 @@ fn run_pipe_pump<W, F>(
 					"accepting pipe client failed: {{error.message}}"
 				);
 				pipe.disconnect("connect retry");
-				if shutdown.wait(100) {
+				if shutdown.wait(CONNECT_RETRY_MS) {
 					event!(name: "pump.accept.retry_shutdown", Level::TRACE, "shutdown during accept retry delay");
 					break;
 				}

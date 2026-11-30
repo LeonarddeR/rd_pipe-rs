@@ -168,7 +168,10 @@ pub unsafe extern "system" fn DllGetClassObject(
 
 /// Returns the path of the module that contains this function.
 fn module_path() -> windows_core::Result<String> {
+	/// Longest module path the buffer grows to, in UTF-16 units.
 	const MAX_MODULE_PATH: usize = UNICODE_STRING_MAX_CHARS as usize;
+	/// Initial module path buffer, in UTF-16 units; it doubles while the path does not fit.
+	const INITIAL_MODULE_PATH: usize = 256;
 	let mut module = HMODULE::default();
 	// SAFETY: `module_path` is an address in this DLL, and `module` is a valid out pointer.
 	unsafe {
@@ -188,7 +191,7 @@ fn module_path() -> windows_core::Result<String> {
 			"GetModuleHandleExW failed: {{error.message}}"
 		);
 	})?;
-	let mut file_name = vec![0u16; 256];
+	let mut file_name = vec![0u16; INITIAL_MODULE_PATH];
 	loop {
 		// SAFETY: `module` is this DLL's handle; `file_name` has room for the length passed.
 		let len = unsafe {

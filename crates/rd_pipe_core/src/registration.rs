@@ -34,17 +34,27 @@ use windows_registry::{Key, Transaction};
 
 use crate::{CLSID, Error};
 
+/// Name the plugin registers under: COM class name, add-in key and Citrix module.
 const RD_PIPE_PLUGIN_NAME: &str = "RdPipe";
+/// Key that holds COM class registrations.
 const COM_CLS_FOLDER: &str = r"SOFTWARE\Classes\CLSID";
+/// `REG_MULTI_SZ` value of the class key that lists the channel names.
 pub(crate) const COM_CLS_CHANNEL_NAMES_VALUE_NAME: &str = "ChannelNames";
+/// Subkey of the class key that names the in-process server DLL.
 const COM_IMPROC_SERVER_FOLDER_NAME: &str = "InprocServer32";
+/// Key that holds the Remote Desktop client's add-ins.
 const TS_ADD_INS_FOLDER: &str = r"Software\Microsoft\Terminal Server Client\Default\AddIns";
+/// Subkey of the add-ins key for this plugin.
 const TS_ADD_IN_RD_PIPE_FOLDER_NAME: &str = RD_PIPE_PLUGIN_NAME;
+/// Add-in value that holds the plugin's class identifier.
 const TS_ADD_IN_NAME_VALUE_NAME: &str = "Name";
+/// Add-in value that enables the add-in.
 const TS_ADD_IN_VIEW_ENABLED_VALUE_NAME: &str = "View Enabled";
+/// Key that holds the Citrix client's modules.
 #[cfg(target_arch = "x86")]
 const CTX_MODULES_FOLDER: &str =
 	r"SOFTWARE\Citrix\ICA Client\Engine\Configuration\Advanced\Modules";
+/// `DVCAdapter` value that lists the Citrix DVC plugins, comma-separated.
 #[cfg(target_arch = "x86")]
 const CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME: &str = "DvcPlugins";
 
