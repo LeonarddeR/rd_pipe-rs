@@ -56,7 +56,7 @@ impl Shutdown {
 
 	/// Waits up to `ms` for the shutdown event; true if it fired.
 	pub fn wait(&self, ms: u32) -> bool {
-		match unsafe { WaitForSingleObject(HANDLE(self.event.as_raw_handle()), ms) } as i32 {
+		match unsafe { WaitForSingleObject(HANDLE(self.event.as_raw_handle()), ms) }.cast_signed() {
 			WAIT_OBJECT_0 => true,
 			WAIT_TIMEOUT => false,
 			_ => {
@@ -99,17 +99,17 @@ pub unsafe fn wait_overlapped(
 ) -> Result<OverlappedWait> {
 	let handles = [overlapped.hEvent, HANDLE(shutdown.event.as_raw_handle())];
 	let status = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-	match status as i32 {
+	match status.cast_signed() {
 		WAIT_OBJECT_0 => {
 			let mut bytes = 0u32;
-			unsafe { GetOverlappedResult(handle, overlapped, &mut bytes, false) }.ok()?;
+			unsafe { GetOverlappedResult(handle, overlapped, &raw mut bytes, false) }.ok()?;
 			Ok(OverlappedWait::Completed(bytes))
 		}
 		n if n == WAIT_OBJECT_0 + 1 => {
 			unsafe {
 				let _ = CancelIoEx(handle, Some(overlapped));
 				let mut bytes = 0u32;
-				let _ = GetOverlappedResult(handle, overlapped, &mut bytes, true);
+				let _ = GetOverlappedResult(handle, overlapped, &raw mut bytes, true);
 			}
 			Ok(OverlappedWait::Shutdown)
 		}
@@ -119,7 +119,7 @@ pub unsafe fn wait_overlapped(
 			unsafe {
 				let _ = CancelIoEx(handle, Some(overlapped));
 				let mut bytes = 0u32;
-				let _ = GetOverlappedResult(handle, overlapped, &mut bytes, true);
+				let _ = GetOverlappedResult(handle, overlapped, &raw mut bytes, true);
 			}
 			Err(e)
 		}
@@ -215,9 +215,9 @@ mod tests {
 			ReadFile(
 				HANDLE(server.as_raw_handle()),
 				Some(buf.as_mut_ptr().cast()),
-				buf.len() as u32,
+				u32::try_from(buf.len()).unwrap(),
 				None,
-				Some(ov as *mut _),
+				Some(std::ptr::from_mut(ov)),
 			)
 		};
 		match started.ok() {

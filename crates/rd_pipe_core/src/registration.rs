@@ -58,6 +58,7 @@ const CMD_CITRIX: char = 'x';
 const CMD_LOCAL_MACHINE: char = 'm';
 
 /// Registrations selected by the flag string passed to `DllInstall`.
+#[expect(clippy::struct_excessive_bools, reason = "one field per flag letter")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Flags {
 	/// `c`: the COM in-process server.
@@ -181,7 +182,7 @@ pub fn add_msts(parent_key: &Key) -> Result<(), Error> {
 	);
 	event!(name: "registration.transaction.create", Level::TRACE, "creating registry transaction");
 	let t = Transaction::new()?;
-	let key_path = format!(r"{}\{}", TS_ADD_INS_FOLDER, TS_ADD_IN_RD_PIPE_FOLDER_NAME);
+	let key_path = format!(r"{TS_ADD_INS_FOLDER}\{TS_ADD_IN_RD_PIPE_FOLDER_NAME}");
 	trace_create_key(&key_path);
 	let key = parent_key.options().write().create().transaction(&t).open(&key_path)?;
 	trace_set_value(TS_ADD_IN_NAME_VALUE_NAME);

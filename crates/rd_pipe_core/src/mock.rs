@@ -30,6 +30,7 @@ const ERROR_GEN_FAILURE: u32 = 31;
 /// How often a blocked mock operation rechecks its shutdown signal.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+#[expect(clippy::struct_excessive_bools, reason = "independent mock state switches")]
 #[derive(Debug, Default)]
 struct State {
 	/// A client has opened the pipe and waits to be accepted.
@@ -191,7 +192,7 @@ impl Pipe {
 				for (slot, byte) in buf.iter_mut().zip(state.to_bridge.drain(..n)) {
 					*slot = byte;
 				}
-				return PipeIo::Done(n as u32);
+				return PipeIo::Done(u32::try_from(n).unwrap_or(u32::MAX));
 			}
 			if state.client_closed {
 				return failed(ERROR_BROKEN_PIPE as u32);
@@ -218,7 +219,7 @@ impl Pipe {
 					data.len()
 				};
 				state.to_client.extend_from_slice(&data[..n]);
-				PipeIo::Done(n as u32)
+				PipeIo::Done(u32::try_from(n).unwrap_or(u32::MAX))
 			}
 		})
 	}
@@ -306,7 +307,7 @@ mod tests {
 		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
 		assert!(matches!(pipe.write(b"lost"), PipeIo::Done(4)));
 		pipe.disconnect();
-		assert!(ctrl.read(Duration::ZERO).is_empty());
+		assert_eq!(ctrl.read(Duration::ZERO), b"");
 	}
 
 	#[test]

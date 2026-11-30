@@ -54,3 +54,20 @@ redundant_imports = "warn"
 redundant_lifetimes = "warn"
 trivial_numeric_casts = "warn"
 unused_lifetimes = "warn"
+
+[workspace.lints.clippy]
+cargo = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+# nursery = { level = "warn", priority = -1 }  # optional, might cause more false positives
+
+# Opt-outs
+# windows-core's #[implement] expansions declare #[inline(always)] and cast references to raw pointers.
+inline_always = "allow"
+ref_as_ptr = "allow"
+# Transitive duplicates (parking_lot, syn, windows-link); cargo-deny reports them.
+multiple_crate_versions = "allow"

@@ -124,7 +124,7 @@ pub(crate) enum PipeIo {
 /// genuine IO error.
 fn is_disconnect(e: &windows_core::Error) -> bool {
 	matches!(
-		WIN32_ERROR::from_error(e).map(|code| code.0 as i32),
+		WIN32_ERROR::from_error(e).map(|code| code.0.cast_signed()),
 		Some(
 			ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA | ERROR_OPERATION_ABORTED
 		)
@@ -173,8 +173,14 @@ fn read_pipe(
 ) -> PipeIo {
 	run_pipe_op(handle, shutdown, op_event, |h, ov| unsafe {
 		let mut n = 0u32;
-		ReadFile(h, Some(buf.as_mut_ptr().cast()), buf.len() as u32, Some(&mut n), Some(ov))
-			.ok()?;
+		ReadFile(
+			h,
+			Some(buf.as_mut_ptr().cast()),
+			u32::try_from(buf.len()).unwrap_or(u32::MAX),
+			Some(&raw mut n),
+			Some(ov),
+		)
+		.ok()?;
 		Ok(n)
 	})
 }
@@ -187,7 +193,14 @@ fn write_pipe(
 ) -> PipeIo {
 	run_pipe_op(handle, shutdown, op_event, |h, ov| unsafe {
 		let mut n = 0u32;
-		WriteFile(h, Some(data.as_ptr().cast()), data.len() as u32, Some(&mut n), Some(ov)).ok()?;
+		WriteFile(
+			h,
+			Some(data.as_ptr().cast()),
+			u32::try_from(data.len()).unwrap_or(u32::MAX),
+			Some(&raw mut n),
+			Some(ov),
+		)
+		.ok()?;
 		Ok(n)
 	})
 }
@@ -410,17 +423,16 @@ impl Bridge {
 		// Increments must precede the send: the writer decrements after recv.
 		queue.queued_bytes.fetch_add(chunk.len(), Ordering::Relaxed);
 		queue.queued_chunks.fetch_add(1, Ordering::Relaxed);
-		match queue.sender.send(chunk) {
-			Ok(()) => Ok(()),
-			Err(_) => {
-				event!(
-					name: "bridge.send.writer_gone", Level::DEBUG,
-					pipe.name = %self.name,
-					"pipe writer for {{pipe.name}} gone while queueing data"
-				);
-				writer_lock.take();
-				Err(Error::not_connected())
-			}
+		if let Ok(()) = queue.sender.send(chunk) {
+			Ok(())
+		} else {
+			event!(
+				name: "bridge.send.writer_gone", Level::DEBUG,
+				pipe.name = %self.name,
+				"pipe writer for {{pipe.name}} gone while queueing data"
+			);
+			writer_lock.take();
+			Err(Error::not_connected())
 		}
 	}
 
@@ -463,7 +475,7 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 			PIPE_BUFFER_SIZE,
 			PIPE_BUFFER_SIZE,
 			0,
-			Some(&*attributes),
+			Some(&raw const *attributes),
 		)
 	};
 	OwnedHandle::try_from(unsafe { HandleOrInvalid::from_raw_handle(handle.0) }).map_err(|_| {
@@ -485,6 +497,11 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 /// the instance closes, and a still-connected client observes a graceful
 /// end-of-pipe rather than a forced disconnect.
 #[instrument(skip_all, fields(pipe.name = %addr))]
+#[expect(clippy::too_many_lines, reason = "one accept, serve and teardown loop")]
+#[expect(
+	clippy::needless_pass_by_value,
+	reason = "thread entry point; owns its arguments until the thread exits"
+)]
 fn run_pipe_pump<W, F>(
 	pipe: Arc<Pipe>,
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
@@ -685,6 +702,10 @@ impl Drop for SignalOnDrop {
 /// Drains queued channel data into the pipe until the sender is dropped or
 /// a write fails; `kill` cancels an in-flight write, `done` is signalled on
 /// every exit.
+#[expect(
+	clippy::needless_pass_by_value,
+	reason = "thread entry point; owns its arguments until the thread exits"
+)]
 fn run_pipe_writer(
 	pipe: Arc<Pipe>,
 	receiver: Receiver<Vec<u8>>,

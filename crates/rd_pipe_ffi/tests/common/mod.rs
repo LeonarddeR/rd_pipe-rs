@@ -9,7 +9,12 @@
 	missing_debug_implementations,
 	trivial_numeric_casts,
 	clippy::upper_case_acronyms,
-	clippy::missing_transmute_annotations
+	clippy::missing_transmute_annotations,
+	clippy::ptr_as_ptr,
+	clippy::cast_possible_wrap,
+	clippy::borrow_as_ptr,
+	clippy::unreadable_literal,
+	clippy::transmute_ptr_to_ptr
 )]
 pub mod bindings;
 
@@ -92,25 +97,25 @@ impl HkcuOverride {
 		let rc = unsafe {
 			RegLoadAppKeyW(
 				&HSTRING::from(path.as_path()),
-				&mut raw_hive,
+				&raw mut raw_hive,
 				ACCESS_MASK(KEY_ALL_ACCESS as u32),
 				0,
 				None,
 			)
 		};
-		WIN32_ERROR(rc.0 as u32).ok()?;
+		WIN32_ERROR(rc.0.cast_unsigned()).ok()?;
 		// Take ownership of the handle via windows_registry::Key — its Drop
 		// will RegCloseKey it for us.
 		let hive = unsafe { windows_registry::Key::from_raw(raw_hive.0) };
 
 		let rc = unsafe { RegOverridePredefKey(HKEY_CURRENT_USER, Some(raw_hive)) };
 		// hive's Drop will close the handle on failure.
-		WIN32_ERROR(rc.0 as u32).ok()?;
+		WIN32_ERROR(rc.0.cast_unsigned()).ok()?;
 
 		Ok(Self { hive, _dir: dir })
 	}
 
-	/// Write `ChannelNames` (REG_MULTI_SZ) at the plugin's CLSID subkey
+	/// Write `ChannelNames` (`REG_MULTI_SZ`) at the plugin's CLSID subkey
 	/// inside the redirected hive.
 	pub fn write_channel_names(&self, names: &[&str]) -> windows_core::Result<()> {
 		const SUBKEY: &str = r"Software\Classes\CLSID\{D1F74DC7-9FDE-45BE-9251-FA72D4064DA3}";
@@ -276,7 +281,7 @@ pub struct DllHandle {
 	// Keep alive to prevent unload; `DllMain(DLL_PROCESS_DETACH)` racing
 	// with tracing-subscriber TLS teardown would otherwise abort the
 	// test process.
-	_lib: &'static Library,
+	lib: &'static Library,
 }
 
 // SAFETY: libloading::Symbol is !Send by default but the underlying function
@@ -296,19 +301,19 @@ impl DllHandle {
 		HANDLE.get_or_init(|| {
 			let path = dll_path();
 			let lib = unsafe { Library::new(&path) }
-				.unwrap_or_else(|e| panic!("LoadLibrary {path:?} failed: {e}"));
+				.unwrap_or_else(|e| panic!("LoadLibrary {} failed: {e}", path.display()));
 			let lib: &'static Library = Box::leak(Box::new(lib));
 			let get_class_object: libloading::Symbol<'static, DllGetClassObjectFn> =
 				unsafe { lib.get(b"DllGetClassObject\0") }
 					.expect("DllGetClassObject export missing");
-			DllHandle { get_class_object, _lib: lib }
+			DllHandle { get_class_object, lib }
 		})
 	}
 
 	/// Access the underlying `libloading::Library` for resolving additional
 	/// exports beyond `DllGetClassObject`.
 	pub fn lib(&self) -> &'static Library {
-		self._lib
+		self.lib
 	}
 }
 
@@ -317,11 +322,11 @@ impl DllHandle {
 pub fn create_plugin(dll: &DllHandle) -> IWTSPlugin {
 	let mut factory_ptr: *mut core::ffi::c_void = core::ptr::null_mut();
 	let hr = unsafe {
-		(dll.get_class_object)(&CLSID_RD_PIPE_PLUGIN, &IClassFactory::IID, &mut factory_ptr)
+		(dll.get_class_object)(&CLSID_RD_PIPE_PLUGIN, &IClassFactory::IID, &raw mut factory_ptr)
 	};
 	assert!(hr.is_ok(), "DllGetClassObject returned {hr:?}");
 	assert!(!factory_ptr.is_null(), "factory is null after DllGetClassObject");
-	let factory = unsafe { IClassFactory::from_raw(factory_ptr as *mut _) };
+	let factory = unsafe { IClassFactory::from_raw(factory_ptr.cast()) };
 	unsafe {
 		factory
 			.CreateInstance::<Option<&windows_core::IUnknown>, IWTSPlugin>(None)
@@ -374,7 +379,7 @@ pub fn read_exact_with_timeout(
 	let (tx, rx) = std::sync::mpsc::channel();
 	std::thread::spawn(move || {
 		let mut buf = vec![0u8; len];
-		let res = clone.read_exact(&mut buf).map(|_| buf);
+		let res = clone.read_exact(&mut buf).map(|()| buf);
 		let _ = tx.send(res);
 	});
 	match rx.recv_timeout(timeout) {
@@ -415,7 +420,7 @@ pub fn trigger_new_channel(
 
 	unsafe {
 		listener_cb
-			.OnNewChannelConnection(channel, &bstr, &mut accept, &mut chan_cb)
+			.OnNewChannelConnection(channel, &bstr, &raw mut accept, &raw mut chan_cb)
 			.ok()
 			.expect("OnNewChannelConnection failed");
 	}

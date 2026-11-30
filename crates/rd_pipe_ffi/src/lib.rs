@@ -23,7 +23,12 @@
 	non_camel_case_types,
 	missing_debug_implementations,
 	clippy::upper_case_acronyms,
-	clippy::missing_transmute_annotations
+	clippy::missing_transmute_annotations,
+	clippy::ptr_as_ptr,
+	clippy::cast_possible_wrap,
+	clippy::borrow_as_ptr,
+	clippy::unreadable_literal,
+	clippy::transmute_ptr_to_ptr
 )]
 mod bindings;
 mod class_factory;
@@ -42,7 +47,7 @@ use rd_pipe_core::{CLSID, config};
 use std::panic;
 use tracing::{Level, event, instrument};
 use windows_core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, PWSTR};
-use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
 /// Reads the log level: `HKEY_CURRENT_USER` if it holds 1 to 5, else `HKEY_LOCAL_MACHINE`, else WARN.
 fn log_level() -> tracing::Level {
@@ -55,7 +60,7 @@ fn log_level() -> tracing::Level {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_void) -> BOOL {
-	match reason as i32 {
+	match reason.cast_signed() {
 		DLL_PROCESS_ATTACH => {
 			// Set up logging
 			let file_appender =
@@ -100,7 +105,7 @@ pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_vo
 					);
 					return false.into();
 				}
-			};
+			}
 		}
 		DLL_PROCESS_DETACH => {
 			event!(name: "dll.process.detach", Level::DEBUG, "DLL_PROCESS_DETACH");
@@ -162,7 +167,7 @@ fn module_path() -> windows_core::Result<String> {
 			(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT)
 				as u32,
 			PCWSTR(module_path as *const u16),
-			&mut module,
+			&raw mut module,
 		)
 	}
 	.ok()
@@ -177,7 +182,11 @@ fn module_path() -> windows_core::Result<String> {
 	let mut file_name = vec![0u16; 256];
 	loop {
 		let len = unsafe {
-			GetModuleFileNameW(Some(module), PWSTR(file_name.as_mut_ptr()), file_name.len() as u32)
+			GetModuleFileNameW(
+				Some(module),
+				PWSTR(file_name.as_mut_ptr()),
+				u32::try_from(file_name.len()).unwrap_or(u32::MAX),
+			)
 		} as usize;
 		if len == 0 {
 			let e = Error::from_thread();
@@ -253,85 +262,94 @@ pub extern "system" fn DllInstall(install: BOOL, cmd_line: PCWSTR) -> HRESULT {
 	}
 	let scope_hkey = if flags.local_machine { LOCAL_MACHINE } else { CURRENT_USER };
 	if install {
-		if flags.com_server {
-			if arguments.len() == 1 {
-				event!(name: "install.channels.missing", Level::ERROR, "no channel names provided");
-				return E_INVALIDARG;
-			}
-			let path_string = match module_path() {
-				Ok(path) => path,
-				Err(e) => return e.into(),
-			};
-			if let Err(e) =
-				registration::add_inproc_server(scope_hkey, &path_string, &arguments[1..])
-			{
-				event!(
-					name: "install.inproc_server.failure",
-					Level::ERROR,
-					error.message = %e,
-					"registering the COM in-process server failed: {{error.message}}"
-				);
-				return HRESULT(e.hresult());
-			}
-		}
-		if flags.msts
-			&& let Err(e) = registration::add_msts(scope_hkey)
-		{
-			event!(
-				name: "install.msts.failure",
-				Level::ERROR,
-				error.message = %e,
-				"registering the Remote Desktop client add-in failed: {{error.message}}"
-			);
-			return HRESULT(e.hresult());
-		}
-		#[cfg(target_arch = "x86")]
-		if flags.citrix {
-			if let Err(e) = registration::add_citrix(scope_hkey) {
-				event!(
-					name: "install.citrix.failure",
-					Level::ERROR,
-					error.message = %e,
-					"registering the Citrix module failed: {{error.message}}"
-				);
-				return HRESULT(e.hresult());
-			}
-		}
+		self::install(flags, scope_hkey, &arguments[1..])
 	} else {
-		#[cfg(target_arch = "x86")]
-		if flags.citrix {
-			if let Err(e) = registration::remove_citrix(scope_hkey) {
-				event!(
-					name: "uninstall.citrix.failure",
-					Level::ERROR,
-					error.message = %e,
-					"removing the Citrix module failed: {{error.message}}"
-				);
-				return HRESULT(e.hresult());
-			}
+		uninstall(flags, scope_hkey)
+	}
+}
+
+/// Adds the registrations `flags` selects below `scope_hkey`.
+fn install(flags: Flags, scope_hkey: &Key, channel_names: &[&str]) -> HRESULT {
+	if flags.com_server {
+		if channel_names.is_empty() {
+			event!(name: "install.channels.missing", Level::ERROR, "no channel names provided");
+			return E_INVALIDARG;
 		}
-		if flags.msts
-			&& let Err(e) = registration::remove_msts(scope_hkey)
-		{
+		let path_string = match module_path() {
+			Ok(path) => path,
+			Err(e) => return e.into(),
+		};
+		if let Err(e) = registration::add_inproc_server(scope_hkey, &path_string, channel_names) {
 			event!(
-				name: "uninstall.msts.failure",
+				name: "install.inproc_server.failure",
 				Level::ERROR,
 				error.message = %e,
-				"removing the Remote Desktop client add-in failed: {{error.message}}"
+				"registering the COM in-process server failed: {{error.message}}"
 			);
 			return HRESULT(e.hresult());
 		}
-		if flags.com_server
-			&& let Err(e) = registration::remove_inproc_server(scope_hkey)
-		{
-			event!(
-				name: "uninstall.inproc_server.failure",
-				Level::ERROR,
-				error.message = %e,
-				"removing the COM in-process server failed: {{error.message}}"
-			);
-			return HRESULT(e.hresult());
-		}
+	}
+	if flags.msts
+		&& let Err(e) = registration::add_msts(scope_hkey)
+	{
+		event!(
+			name: "install.msts.failure",
+			Level::ERROR,
+			error.message = %e,
+			"registering the Remote Desktop client add-in failed: {{error.message}}"
+		);
+		return HRESULT(e.hresult());
+	}
+	#[cfg(target_arch = "x86")]
+	if flags.citrix
+		&& let Err(e) = registration::add_citrix(scope_hkey)
+	{
+		event!(
+			name: "install.citrix.failure",
+			Level::ERROR,
+			error.message = %e,
+			"registering the Citrix module failed: {{error.message}}"
+		);
+		return HRESULT(e.hresult());
+	}
+	S_OK
+}
+
+/// Removes the registrations `flags` selects below `scope_hkey`.
+fn uninstall(flags: Flags, scope_hkey: &Key) -> HRESULT {
+	#[cfg(target_arch = "x86")]
+	if flags.citrix
+		&& let Err(e) = registration::remove_citrix(scope_hkey)
+	{
+		event!(
+			name: "uninstall.citrix.failure",
+			Level::ERROR,
+			error.message = %e,
+			"removing the Citrix module failed: {{error.message}}"
+		);
+		return HRESULT(e.hresult());
+	}
+	if flags.msts
+		&& let Err(e) = registration::remove_msts(scope_hkey)
+	{
+		event!(
+			name: "uninstall.msts.failure",
+			Level::ERROR,
+			error.message = %e,
+			"removing the Remote Desktop client add-in failed: {{error.message}}"
+		);
+		return HRESULT(e.hresult());
+	}
+	if flags.com_server
+		&& let Err(e) = registration::remove_inproc_server(scope_hkey)
+	{
+		event!(
+			name: "uninstall.inproc_server.failure",
+			Level::ERROR,
+			error.message = %e,
+			"removing the COM in-process server failed: {{error.message}}"
+		);
+		return HRESULT(e.hresult());
 	}
 	S_OK
 }

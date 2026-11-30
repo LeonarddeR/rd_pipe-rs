@@ -30,7 +30,7 @@ use crate::bindings::Windows::Win32::{
 };
 
 /// Converts a core error into the COM error for its `HRESULT`.
-fn com_error(error: rd_pipe_core::Error) -> Error {
+fn com_error(error: &rd_pipe_core::Error) -> Error {
 	Error::from_hresult(HRESULT(error.hresult()))
 }
 
@@ -55,8 +55,8 @@ impl Plugin {
 			channel.name = %channel_name,
 			"creating listener for channel {{channel.name}}"
 		);
-		let callback: IWTSListenerCallback = ListenerCallback::new(channel_name.clone()).into();
 		let name = format!("{channel_name}\0");
+		let callback: IWTSListenerCallback = ListenerCallback::new(channel_name).into();
 		unsafe { channel_mgr.CreateListener(name.as_ptr().cast(), 0, &callback) }
 	}
 }
@@ -73,16 +73,13 @@ impl IWTSPlugin_Impl for Plugin_Impl {
 		&self,
 		pchannelmgr: windows_core::Ref<'_, IWTSVirtualChannelManager>,
 	) -> Result<()> {
-		let channel_mgr = match pchannelmgr.as_ref() {
-			Some(m) => m,
-			None => {
-				event!(
-					name: "plugin.initialize.no_manager",
-					Level::ERROR,
-					"no channel manager given to Initialize"
-				);
-				return Err(Error::from(E_UNEXPECTED));
-			}
+		let Some(channel_mgr) = pchannelmgr.as_ref() else {
+			event!(
+				name: "plugin.initialize.no_manager",
+				Level::ERROR,
+				"no channel manager given to Initialize"
+			);
+			return Err(Error::from(E_UNEXPECTED));
 		};
 		let channels = config::channel_names(&[CURRENT_USER, LOCAL_MACHINE]);
 		if channels.is_empty() {
@@ -150,9 +147,8 @@ impl IWTSListenerCallback_Impl for ListenerCallback_Impl {
 			channel.name = %self.name,
 			"channel {{channel.name}} opened"
 		);
-		let channel = match pchannel.as_ref() {
-			Some(c) => c,
-			None => return Err(Error::from(E_UNEXPECTED)),
+		let Some(channel) = pchannel.as_ref() else {
+			return Err(Error::from(E_UNEXPECTED));
 		};
 		if pbaccept.is_null() {
 			return Err(Error::from(E_POINTER));
@@ -218,8 +214,9 @@ impl ChannelWriter {
 
 impl io::Write for ChannelWriter {
 	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-		unsafe { self.channel.Write(buf.len() as u32, buf.as_ptr(), None) }.ok()?;
-		Ok(buf.len())
+		let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+		unsafe { self.channel.Write(len, buf.as_ptr(), None) }.ok()?;
+		Ok(len as usize)
 	}
 
 	fn flush(&mut self) -> io::Result<()> {
@@ -245,8 +242,8 @@ impl ChannelCallback {
 			pipe.name = %pipe,
 			"creating callback for pipe {{pipe.name}}"
 		);
-		let bridge =
-			Bridge::new(pipe, move || ChannelWriter::new(&channel_agile)).map_err(com_error)?;
+		let bridge = Bridge::new(pipe, move || ChannelWriter::new(&channel_agile))
+			.map_err(|e| com_error(&e))?;
 		Ok(Self { bridge })
 	}
 }
@@ -273,7 +270,7 @@ impl IWTSVirtualChannelCallback_Impl for ChannelCallback_Impl {
 			return Err(Error::from(E_POINTER));
 		}
 		let data = unsafe { slice::from_raw_parts(pbuffer, cbsize as usize) };
-		self.bridge.send(data).map_err(com_error)
+		self.bridge.send(data).map_err(|e| com_error(&e))
 	}
 
 	#[instrument]

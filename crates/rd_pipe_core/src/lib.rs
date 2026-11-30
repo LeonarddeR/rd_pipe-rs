@@ -50,7 +50,10 @@
 	non_camel_case_types,
 	non_upper_case_globals,
 	clippy::upper_case_acronyms,
-	clippy::too_many_arguments
+	clippy::too_many_arguments,
+	clippy::ptr_as_ptr,
+	clippy::cast_possible_wrap,
+	clippy::unreadable_literal
 )]
 mod bindings;
 mod bridge;

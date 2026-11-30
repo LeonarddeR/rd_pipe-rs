@@ -15,7 +15,7 @@ use windows_core::WIN32_ERROR;
 
 /// Forwards `data` to the plugin's `OnDataReceived` as length and pointer.
 fn on_data_received(cb: &IWTSVirtualChannelCallback, data: &[u8]) -> windows_core::Result<()> {
-	unsafe { cb.OnDataReceived(data.len() as u32, data.as_ptr()) }.ok()
+	unsafe { cb.OnDataReceived(u32::try_from(data.len()).unwrap(), data.as_ptr()) }.ok()
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn wait_for_xoff(chan_state: &common::FakeChannelState) {
 }
 
 /// Everything the single-channel lifecycle tests share: registry override,
-/// loaded plugin, an initialized "RdPipeTest" channel and its callback.
+/// loaded plugin, an initialized "`RdPipeTest`" channel and its callback.
 /// Fields drop in declaration order: plugin first, registry override last.
 struct ChannelFixture {
 	_plugin: IWTSPlugin,
@@ -211,7 +211,7 @@ fn pipe_to_channel_round_trip() {
 		wait_until(Duration::from_secs(5), || {
 			let flat = fx.chan_state.flat_writes();
 			// flat[0] is XON; rest should accumulate "hello".
-			flat.len() > b"hello".len() && &flat[1..1 + b"hello".len()] == b"hello"
+			flat.len() > b"hello".len() && &flat[1..=b"hello".len()] == b"hello"
 		}),
 		"payload never arrived on channel; got {:?}",
 		fx.chan_state.flat_writes()
@@ -237,11 +237,10 @@ fn initialize_with_empty_channels_returns_e_unexpected() {
 
 	let (mgr_iface, _state) = common::FakeChannelMgr::new();
 	let result = unsafe { plugin.Initialize(&mgr_iface) }.ok();
-	match result {
-		Err(e) => assert_eq!(e.code(), E_UNEXPECTED, "expected E_UNEXPECTED, got {e:?}"),
-		Ok(()) => {
-			// HKLM has ChannelNames registered — acceptable on registered machines.
-		}
+	if let Err(e) = result {
+		assert_eq!(e.code(), E_UNEXPECTED, "expected E_UNEXPECTED, got {e:?}");
+	} else {
+		// HKLM has ChannelNames registered — acceptable on registered machines.
 	}
 
 	drop(plugin);
@@ -319,6 +318,7 @@ fn multiple_channels_produce_multiple_listeners() {
 /// and the channel pump keeps working — in both directions.
 #[test]
 #[serial]
+#[expect(clippy::naive_bytecount, reason = "counts XON bytes in a short test buffer")]
 fn pipe_client_can_reconnect_after_disconnect() {
 	let fx = setup_channel();
 	let client = fx.connect_client_and_wait_for_xon();
@@ -418,7 +418,7 @@ fn oversized_chunk_forwarded() {
 	let fx = setup_channel();
 	let client = fx.connect_client_and_wait_for_xon();
 
-	let oversized: Vec<u8> = (0..256 * 1024).map(|i| (i % 256) as u8).collect();
+	let oversized: Vec<u8> = (0..256 * 1024).map(|i| u8::try_from(i % 256).unwrap()).collect();
 	on_data_received(&fx.chan_cb, &oversized).expect("OnDataReceived for oversized chunk");
 	let got = common::read_exact_with_timeout(&client, oversized.len(), Duration::from_secs(10))
 		.expect("read oversized chunk");
@@ -505,7 +505,7 @@ fn on_close_drains_queued_data_to_reading_client() {
 	let client = fx.connect_client_and_wait_for_xon();
 
 	let total = 3 * 64 * 1024;
-	let payload: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+	let payload: Vec<u8> = (0..total).map(|i| u8::try_from(i % 251).unwrap()).collect();
 	for part in payload.chunks(64 * 1024) {
 		on_data_received(&fx.chan_cb, part).expect("OnDataReceived");
 	}
@@ -589,7 +589,6 @@ fn on_close_terminates_reader_cooperatively_while_client_connected() {
 			r,
 			Err(ref e) if e.code() == WIN32_ERROR(ERROR_PIPE_NOT_CONNECTED as u32).into()
 		),
-		"expected ERROR_PIPE_NOT_CONNECTED after OnClose, got {:?}",
-		r
+		"expected ERROR_PIPE_NOT_CONNECTED after OnClose, got {r:?}"
 	);
 }
