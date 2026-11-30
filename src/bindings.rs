@@ -456,7 +456,8 @@ pub mod Windows {
 				*mut core::ffi::c_void,
 				*mut windows_core::BOOL,
 				*mut *mut core::ffi::c_void,
-			) -> windows_core::HRESULT,
+			)
+				-> windows_core::HRESULT,
 		}
 		pub trait IWTSListenerCallback_Impl: windows_core::IUnknownImpl {
 			fn OnNewChannelConnection(
