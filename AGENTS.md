@@ -48,7 +48,7 @@ One hard requirement:
 Link recipe (dynamic CRT, MSVC link.exe):
 - Both per-arch staticlibs as explicit inputs (`rd_pipe.lib` arm64 + arm64ec)
 - `arm64\vcruntime.lib` + `arm64\msvcrt.lib` (arm64 MSVC CRT libs serve both views; arm64\msvcrt.lib provides `__icall_helper_arm64ec` for the EC view's raw_dylib import stubs)
-- `um\arm64\{kernel32,ntdll,userenv,ws2_32,dbghelp}` + `um\x64\{same}` + `um\x64\softintrin.lib`
+- `um\arm64\{kernel32,ntdll,userenv,ws2_32,dbghelp,synchronization}` + `um\x64\{same}` + `um\x64\softintrin.lib`. This set mirrors `rustc --print native-static-libs`; std added `synchronization` in Rust 1.100.
 - `/LIBPATH:` for MSVC arm64+x64 and SDK ucrt/um arm64+x64 dirs (resolves `.drectve /defaultlib:` entries without vcvars)
 - `/force:multiple` resolves duplicate `DllMain` (arm64 + arm64ec each define it, plus msvcrt's stub); msvcrt's stub wins but correctly chains through `_pRawDllMain` → user DllMain
 - No SDK version constraint (both 26100 and 28000 work)

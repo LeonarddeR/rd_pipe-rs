@@ -112,6 +112,7 @@ $importLibs = @(
     'userenv.lib',
     'ws2_32.lib',
     'dbghelp.lib',
+    'synchronization.lib',
     # arm64ec view — SDK arm64ec libs live under x64 subdir; MSVC CRT from arm64 dir
     "$msvcLib\arm64\vcruntime.lib",
     "$sdkLib\um\x64\kernel32.Lib",
@@ -119,6 +120,7 @@ $importLibs = @(
     "$sdkLib\um\x64\UserEnv.Lib",
     "$sdkLib\um\x64\WS2_32.Lib",
     "$sdkLib\um\x64\DbgHelp.Lib",
+    "$sdkLib\um\x64\synchronization.lib",
     "$sdkLib\um\x64\softintrin.lib"
 )
 
