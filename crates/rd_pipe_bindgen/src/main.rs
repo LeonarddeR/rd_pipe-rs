@@ -4,8 +4,8 @@ fn main() {
 	let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 	std::env::set_current_dir(repo_root).expect("repository root");
 
-	windows_bindgen::bindgen(["--etc", "tools/bindgen/lib.txt"]);
-	windows_bindgen::bindgen(["--etc", "tools/bindgen/tests.txt"]);
+	windows_bindgen::bindgen(["--etc", "crates/rd_pipe_bindgen/lib.txt"]);
+	windows_bindgen::bindgen(["--etc", "crates/rd_pipe_bindgen/tests.txt"]);
 
 	println!("Finished in {:.2}s", time.elapsed().as_secs_f32());
 }

@@ -35,5 +35,5 @@ jobs:
       - name: Run cargo-deny (bindgen tool)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          manifest-path: tools/bindgen/Cargo.toml
+          manifest-path: crates/rd_pipe_bindgen/Cargo.toml
           command: check advisories bans licenses sources

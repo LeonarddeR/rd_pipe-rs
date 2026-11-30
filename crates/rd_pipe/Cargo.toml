@@ -1,0 +1,48 @@
+# RD Pipe: Windows Remote Desktop Services Dynamic Virtual Channel implementation using named pipes, written in Rust
+# cargo.toml for the rd_pipe crate
+# Copyright (C) 2022-2026 Leonard de Ruijter <alderuijter@gmail.com>
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+[package]
+name = "rd_pipe"
+description = "Windows Remote Desktop Services Dynamic Virtual Channel implementation using named pipes"
+version.workspace = true
+publish.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+license.workspace = true
+categories.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+# Stamps the version and date into CHANGELOG.md on each release.
+[package.metadata.release]
+pre-release-replacements = [
+    { file = "../../CHANGELOG.md", search = "## \\[Unreleased\\]", replace = "## [Unreleased]\n\n## [{{version}}] - {{date}}", exactly = 1 },
+]
+
+[dependencies]
+parking_lot.workspace = true
+tracing = { workspace = true, features = ["std", "attributes"] }
+tracing-appender = { workspace = true, features = ["parking_lot"] }
+tracing-subscriber = { workspace = true, features = ["parking_lot", "tracing-log"] }
+windows-core = { workspace = true, features = ["std", "proc-macros"] }
+windows-registry = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+libloading = { workspace = true, features = ["std"] }
+serial_test = { workspace = true, features = ["logging", "async"] }
+tempfile = { workspace = true, features = ["getrandom"] }

@@ -11,17 +11,15 @@
 )]
 pub mod bindings;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Resolve the path to the built `rd_pipe.dll` for the current Cargo profile and target.
 ///
 /// Resolution order:
-/// 1. `RD_PIPE_DLL_PATH` env var, if set — used by CI to point at a release artifact
-///    (per-arch build or the merged ARM64X DLL).
-/// 2. `CARGO_TARGET_DIR` (or `<manifest>/target`) joined with target triple + profile.
-/// 3. Default host-arch path.
-///
-/// Profile is derived from `cfg!(debug_assertions)`.
+/// 1. `RD_PIPE_DLL_PATH`, if set.
+/// 2. The target directory (`CARGO_TARGET_DIR`, or `target`, relative to the
+///    workspace root) joined with the target triple and profile.
+/// 3. The target directory joined with the profile.
 ///
 /// `cargo test` does NOT build the cdylib for these integration tests
 /// (libloading uses it at runtime, no link dependency exists). Run
@@ -31,47 +29,28 @@ pub fn dll_path() -> PathBuf {
 		return PathBuf::from(p);
 	}
 
+	let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 	let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-		.map(PathBuf::from)
-		.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+		.map_or_else(|| workspace_root.join("target"), |dir| workspace_root.join(dir));
 
 	let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
 
-	// Compile-time target triple. Rust reports `target_arch = "arm64ec"` for
-	// arm64ec-pc-windows-msvc on supported toolchains.
 	let target_triple = if cfg!(target_arch = "arm64ec") {
 		"arm64ec-pc-windows-msvc"
 	} else if cfg!(target_arch = "aarch64") {
 		"aarch64-pc-windows-msvc"
 	} else if cfg!(target_arch = "x86_64") {
 		"x86_64-pc-windows-msvc"
-	} else if cfg!(target_arch = "x86") {
-		"i686-pc-windows-msvc"
 	} else {
-		""
+		"i686-pc-windows-msvc"
 	};
 
-	if !target_triple.is_empty() {
-		let target_path = target_dir.join(target_triple).join(profile).join("rd_pipe.dll");
-		if target_path.is_file() {
-			return target_path;
-		}
+	let target_path = target_dir.join(target_triple).join(profile).join("rd_pipe.dll");
+	if target_path.is_file() {
+		return target_path;
 	}
-
-	// Fallback: try the default (host arch) path.
 	let default_path = target_dir.join(profile).join("rd_pipe.dll");
-	if default_path.is_file() {
-		return default_path;
-	}
-
-	// Give up gracefully — return the most likely path so the eventual
-	// `Library::new` error is informative. Do NOT scan target subdirs
-	// (could pick a wrong-arch DLL and trigger STATUS_BAD_IMAGE_FORMAT).
-	if !target_triple.is_empty() {
-		target_dir.join(target_triple).join(profile).join("rd_pipe.dll")
-	} else {
-		default_path
-	}
+	if default_path.is_file() { default_path } else { target_path }
 }
 
 use self::bindings::Windows::Win32::{

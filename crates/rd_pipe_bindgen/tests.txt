@@ -1,4 +1,4 @@
---out tests/common/bindings.rs
+--out crates/rd_pipe/tests/common/bindings.rs
 
 --implement
     Windows.Win32.IWTSVirtualChannel
