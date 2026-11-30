@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The repository is a Cargo workspace. `crates/rd_pipe_core` holds the
+  channel-to-pipe bridge, registration and the registry settings.
+  `crates/rd_pipe_ffi` builds `rd_pipe.dll` and only translates COM calls
+  into `rd_pipe_core` calls. The DLL name, its exports, the CLSID and the
+  registration flags do not change.
+- The log uses named, structured events. Each line shows a message
+  template followed by its field values. The logon SID, the pipe's
+  security descriptor and full DLL paths are no longer logged.
+- Logging starts on the first `DllGetClassObject` or `DllInstall` call
+  instead of in `DllMain`, which holds the loader lock. If
+  `%TEMP%\RdPipe.log` cannot be opened, logging stays off instead of
+  aborting the host process.
+- A new channel is refused when its pipe thread cannot create its event
+  or open the channel writer. Before, the channel was accepted, and the
+  pipe client never received XON.
+- Listeners are created in sorted channel-name order.
+- CI runs clippy, also for x86, a feature-combination check and an
+  unused-dependency report. All Windows jobs run on `windows-latest`.
+
+### Fixed
+
+- The bridge no longer writes XOFF to a channel that is closing. The
+  write failed with error 2250 and logged an error for every channel at
+  the end of each session.
+- `DllInstall` splits its arguments on any whitespace, so an extra space
+  no longer registers an empty channel name.
+- The ARM64X merged DLL links `synchronization.lib`, which the standard
+  library needs since Rust 1.100.
+- The readme gives the right pipe path.
+
 ## [1.1.0] - 2026-09-15
 
 ### Changed
