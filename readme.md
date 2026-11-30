@@ -16,11 +16,13 @@ RD Pipe implements the COM server, exposing a named pipe that can be consumed ea
 
 ## Pipe path
 
-For each opened channel, RD Pipe creates a per-session pipe:
+For each open channel, RD Pipe creates one named pipe:
 
 ```
-\\.\pipe\RdPipe\<session-id>\<channel-name>
+\\.\pipe\RDPipe_<channel-name>_<id>
 ```
+
+`<id>` is a number that differs for every channel instance, so a client finds the pipe by its `RDPipe_<channel-name>_` prefix.
 
 The pipe ACL is built from the caller's logon SID, so only the interactive user owning the session can connect.
 
