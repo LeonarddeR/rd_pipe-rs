@@ -101,7 +101,11 @@ pub(crate) fn clsid_key() -> String {
 /// cannot be committed.
 #[instrument(
 	skip_all,
-	fields(file.name = ?std::path::Path::new(dll_path).file_name(), channel.names = ?channel_names)
+	fields(
+		parent_key = ?parent_key,
+		file.name = %std::path::Path::new(dll_path).file_name().unwrap_or_default().display(),
+		channel.names = ?channel_names,
+	)
 )]
 pub fn add_inproc_server(
 	parent_key: &Key,
@@ -222,7 +226,7 @@ fn delete_key(parent_key: &Key, reg_path: &str, sub_key: &str) -> Result<(), Err
 	event!(
 		name: "registration.key.open",
 		Level::TRACE,
-		registry.key = reg_path,
+		registry.key = %reg_path,
 		"opening key {{registry.key}}"
 	);
 	let key = parent_key.options().read().write().open(reg_path)?;
@@ -250,7 +254,7 @@ pub fn add_citrix(parent_key: &Key) -> Result<(), Error> {
 	event!(
 		name: "registration.key.open",
 		Level::TRACE,
-		registry.key = CTX_MODULES_FOLDER,
+		registry.key = %CTX_MODULES_FOLDER,
 		"opening key {{registry.key}}"
 	);
 	let modules_key = parent_key.options().read().transaction(&t).open(CTX_MODULES_FOLDER)?;
@@ -279,7 +283,7 @@ pub fn add_citrix(parent_key: &Key) -> Result<(), Error> {
 	event!(
 		name: "registration.key.open",
 		Level::TRACE,
-		registry.key = "DVCAdapter",
+		registry.key = %"DVCAdapter",
 		"opening key {{registry.key}}"
 	);
 	let key = modules_key.options().read().write().transaction(&t).open("DVCAdapter")?;
@@ -326,7 +330,7 @@ pub fn remove_citrix(parent_key: &Key) -> Result<(), Error> {
 	event!(
 		name: "registration.key.open",
 		Level::TRACE,
-		registry.key = CTX_MODULES_FOLDER,
+		registry.key = %CTX_MODULES_FOLDER,
 		"opening key {{registry.key}}"
 	);
 	let modules_key =
@@ -334,7 +338,7 @@ pub fn remove_citrix(parent_key: &Key) -> Result<(), Error> {
 	event!(
 		name: "registration.key.open",
 		Level::TRACE,
-		registry.key = "DVCAdapter",
+		registry.key = %"DVCAdapter",
 		"opening key {{registry.key}}"
 	);
 	let key = modules_key.options().read().write().transaction(&t).open("DVCAdapter")?;

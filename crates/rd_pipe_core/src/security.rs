@@ -169,6 +169,8 @@ mod tests {
 		let logs = capture_logs(|| {
 			logon_sid().expect("logon SID");
 			SecurityAttributes::from_sddl(&sddl).expect("security attributes");
+			let pipe = crate::pipe_name("redaction", std::process::id() as usize);
+			drop(crate::Bridge::new(pipe, || Ok(std::io::sink())).expect("bridge"));
 		});
 		assert!(!logs.is_empty(), "no events captured");
 		assert!(!logs.contains(&sid), "logon SID in logs:\n{logs}");

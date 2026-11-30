@@ -13,6 +13,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use parking_lot::Mutex;
+use std::any::Any;
 use std::io::{self, Write};
 use std::os::windows::io::{AsRawHandle, HandleOrInvalid, OwnedHandle};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -66,12 +67,22 @@ struct WriterQueue {
 	queued_chunks: Arc<AtomicUsize>,
 }
 
+/// The message of a thread's panic payload.
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+	payload
+		.downcast_ref::<&str>()
+		.copied()
+		.or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+		.unwrap_or("non-string panic payload")
+}
+
 fn write_flow_control<W: Write>(channel: &mut W, byte: u8) -> io::Result<()> {
+	let label = if byte == MSG_XON { "XON" } else { "XOFF" };
 	match channel.write_all(&[byte]).and_then(|()| channel.flush()) {
 		Ok(()) => {
 			event!(
 				name: "channel.flow_control.success", Level::TRACE,
-				channel.flow_control = byte,
+				channel.flow_control = %label,
 				"wrote flow control byte {{channel.flow_control}} to channel"
 			);
 			Ok(())
@@ -79,7 +90,7 @@ fn write_flow_control<W: Write>(channel: &mut W, byte: u8) -> io::Result<()> {
 		Err(e) => {
 			event!(
 				name: "channel.flow_control.failure", Level::ERROR,
-				channel.flow_control = byte,
+				channel.flow_control = %label,
 				error.message = %e,
 				"writing flow control byte {{channel.flow_control}} to channel failed: {{error.message}}"
 			);
@@ -238,6 +249,7 @@ impl Pipe {
 /// then a graceful end-of-pipe.
 #[derive(Debug)]
 pub struct Bridge {
+	name: String,
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
 	pipe: Weak<Pipe>,
 	shutdown: Arc<Shutdown>,
@@ -257,7 +269,7 @@ impl Bridge {
 	/// Returns an error if the logon SID cannot be read, the pipe instance
 	/// cannot be created (for example because `pipe` is already in use), the
 	/// pump thread cannot be spawned or set up, or `connect` fails.
-	#[instrument(skip_all, fields(pipe.name = pipe.as_ref()))]
+	#[instrument(skip_all, fields(pipe.name = %pipe.as_ref()))]
 	pub fn new<W, F>(pipe: impl AsRef<str>, connect: F) -> std::result::Result<Self, Error>
 	where
 		W: Write + 'static,
@@ -304,6 +316,7 @@ impl Bridge {
 		W: Write + 'static,
 		F: FnOnce() -> io::Result<W> + Send + 'static,
 	{
+		let name = addr.clone();
 		let pipe = Arc::new(pipe);
 		let weak_pipe = Arc::downgrade(&pipe);
 		let writer_slot = Arc::new(Mutex::new(None));
@@ -329,7 +342,7 @@ impl Bridge {
 			Error::spawn(io::Error::other("pump thread exited before it was ready"))
 		})??;
 
-		Ok(Self { writer_slot, pipe: weak_pipe, shutdown })
+		Ok(Self { name, writer_slot, pipe: weak_pipe, shutdown })
 	}
 
 	/// Queues `data` for the connected pipe client.
@@ -359,9 +372,10 @@ impl Bridge {
 		if backlog_bytes >= WRITE_QUEUE_MAX_BYTES || backlog_chunks >= WRITE_QUEUE_MAX_CHUNKS {
 			event!(
 				name: "bridge.send.stalled", Level::WARN,
+				pipe.name = %self.name,
 				pipe.backlog.bytes = backlog_bytes,
 				pipe.backlog.chunks = backlog_chunks,
-				"pipe write backlog over budget ({{pipe.backlog.bytes}} bytes, {{pipe.backlog.chunks}} chunks); disconnecting stalled client"
+				"pipe {{pipe.name}} write backlog over budget ({{pipe.backlog.bytes}} bytes, {{pipe.backlog.chunks}} chunks); disconnecting stalled client"
 			);
 			writer_lock.take();
 			// The disconnect must stay under the lock: the pump's teardown
@@ -377,7 +391,11 @@ impl Bridge {
 		match queue.sender.send(chunk) {
 			Ok(()) => Ok(()),
 			Err(_) => {
-				event!(name: "bridge.send.writer_gone", Level::TRACE, "pipe writer gone while queueing data");
+				event!(
+					name: "bridge.send.writer_gone", Level::DEBUG,
+					pipe.name = %self.name,
+					"pipe writer for {{pipe.name}} gone while queueing data"
+				);
 				writer_lock.take();
 				Err(Error::not_connected())
 			}
@@ -406,7 +424,7 @@ impl Drop for Bridge {
 /// Creates the single named-pipe instance for a channel; the handle stays
 /// open for the channel's lifetime.
 fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
-	event!(name: "pipe.create.start", Level::TRACE, pipe.name = addr, "creating pipe instance {{pipe.name}}");
+	event!(name: "pipe.create.start", Level::TRACE, "creating pipe instance");
 	let handle = unsafe {
 		let attributes = SecurityAttributes::from_sddl(sddl).inspect_err(|e| {
 			event!(
@@ -430,9 +448,8 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 		let e = windows_core::Error::from_thread();
 		event!(
 			name: "pipe.create.failure", Level::ERROR,
-			pipe.name = addr,
 			error.message = %e,
-			"creating pipe instance {{pipe.name}} failed: {{error.message}}"
+			"creating pipe instance failed: {{error.message}}"
 		);
 		e
 	})
@@ -536,8 +553,11 @@ fn run_pipe_pump<W, F>(
 			let writer_pipe = pipe.clone();
 			let kill = writer_kill.clone();
 			let done = writer_done.clone();
+			let span = tracing::Span::current();
 			match thread::Builder::new().name(format!("rd_pipe writer {addr}")).spawn(move || {
-				run_pipe_writer(writer_pipe, receiver, queued_bytes, queued_chunks, kill, done)
+				span.in_scope(|| {
+					run_pipe_writer(writer_pipe, receiver, queued_bytes, queued_chunks, kill, done);
+				});
 			}) {
 				Ok(t) => t,
 				Err(e) => {
@@ -621,7 +641,7 @@ fn run_pipe_pump<W, F>(
 			if let Err(e) = writer_thread.join() {
 				event!(
 					name: "pump.writer.panic", Level::ERROR,
-					exception.message = ?e,
+					exception.message = %panic_message(&*e),
 					"pipe writer thread panicked: {{exception.message}}"
 				);
 			}
@@ -633,13 +653,13 @@ fn run_pipe_pump<W, F>(
 		if let Err(e) = writer_thread.join() {
 			event!(
 				name: "pump.writer.panic", Level::ERROR,
-				exception.message = ?e,
+				exception.message = %panic_message(&*e),
 				"pipe writer thread panicked: {{exception.message}}"
 			);
 			break;
 		}
 	}
-	event!(name: "pump.run.exit", Level::TRACE, pipe.name = %addr, "pipe pump for {{pipe.name}} exiting");
+	event!(name: "pump.run.exit", Level::TRACE, "pipe pump exiting");
 }
 
 /// Signals a `Shutdown` when dropped; covers panic and early-return exits.
