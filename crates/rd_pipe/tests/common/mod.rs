@@ -15,11 +15,11 @@ use std::path::PathBuf;
 
 /// Resolve the path to the built `rd_pipe.dll` for the current Cargo profile and target.
 ///
-/// `RD_PIPE_DLL_PATH`, if set, is returned as is. CI uses it to point at a
-/// release artifact (per-arch build or the merged ARM64X DLL). Otherwise the
-/// DLL is taken from the profile directory beside `CARGO_TARGET_TMPDIR`,
-/// which Cargo places at `target/tmp`, or `target/<triple>/tmp` with
-/// `--target`.
+/// Resolution order:
+/// 1. `RD_PIPE_DLL_PATH`, if set.
+/// 2. The target directory (`CARGO_TARGET_DIR`, or `target` in the workspace
+///    root) joined with the target triple and profile.
+/// 3. The target directory joined with the profile.
 ///
 /// `cargo test` does NOT build the cdylib for these integration tests
 /// (libloading uses it at runtime, no link dependency exists). Run
@@ -28,12 +28,29 @@ pub fn dll_path() -> PathBuf {
 	if let Some(p) = std::env::var_os("RD_PIPE_DLL_PATH") {
 		return PathBuf::from(p);
 	}
+
+	let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+		.map(PathBuf::from)
+		.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+
 	let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
-	std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-		.parent()
-		.expect("CARGO_TARGET_TMPDIR lies inside the target directory")
-		.join(profile)
-		.join("rd_pipe.dll")
+
+	let target_triple = if cfg!(target_arch = "arm64ec") {
+		"arm64ec-pc-windows-msvc"
+	} else if cfg!(target_arch = "aarch64") {
+		"aarch64-pc-windows-msvc"
+	} else if cfg!(target_arch = "x86_64") {
+		"x86_64-pc-windows-msvc"
+	} else {
+		"i686-pc-windows-msvc"
+	};
+
+	let target_path = target_dir.join(target_triple).join(profile).join("rd_pipe.dll");
+	if target_path.is_file() {
+		return target_path;
+	}
+	let default_path = target_dir.join(profile).join("rd_pipe.dll");
+	if default_path.is_file() { default_path } else { target_path }
 }
 
 use self::bindings::Windows::Win32::{

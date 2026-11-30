@@ -95,8 +95,8 @@ This emits `target/nextest/ci/junit.xml` consumed by the CI report step.
 
 Integration tests load `rd_pipe.dll` via `libloading` at runtime. By default
 `crates/rd_pipe/tests/common/mod.rs::dll_path()` resolves the DLL from
-`target/<profile>/rd_pipe.dll`, or `target/<triple>/<profile>/rd_pipe.dll` when
-the tests are built with `--target`. `<profile>` is the Cargo output
+`target/<triple>/<profile>/rd_pipe.dll`, then from `target/<profile>/rd_pipe.dll`.
+`CARGO_TARGET_DIR` replaces `target`. `<profile>` is the Cargo output
 directory (`debug` or `release`, derived from `cfg!(debug_assertions)`), not
 the `cargo nextest --profile` name. Set `RD_PIPE_DLL_PATH` to load a specific
 DLL — used by CI to run tests against the release artifact (or the merged
