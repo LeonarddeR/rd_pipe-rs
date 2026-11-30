@@ -107,4 +107,4 @@ Each entry below was adjudicated deliberately (adversarial weighing of both side
 
 ## Testing Notes
 
-Unit tests across modules. Tests never mutate the live registry, never open real RDS channels. Full plugin lifecycle (`DllMain`, `DllInstall`, `IWTSPlugin::Initialize`) requires a live RDS session and is not covered by unit tests. `security_descriptor` tests may fail in restricted/CI contexts lacking a logon session — they're written to degrade gracefully. See `TESTING.md` for per-module breakdown before adding tests.
+Unit tests across modules. Tests never mutate the live registry, never open real RDS channels. Full plugin lifecycle (`DllMain`, `DllInstall`, `IWTSPlugin::Initialize`) requires a live RDS session and is not covered by unit tests. The logon SID test in `security_descriptor` needs a logon session, as do the `dvc_emulation` tests that open a named pipe. See `TESTING.md` for per-module breakdown before adding tests.

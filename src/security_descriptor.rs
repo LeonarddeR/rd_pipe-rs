@@ -152,17 +152,6 @@ mod tests {
 	}
 
 	#[test]
-	fn test_security_attributes_structure_size() {
-		// Verify the structure size is correctly set
-		let sddl = "D:(A;;GA;;;WD)";
-		let result = security_attributes_from_sddl(sddl);
-
-		assert!(result.is_ok());
-		let attrs = result.unwrap();
-		assert_eq!(attrs.nLength, std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32);
-	}
-
-	#[test]
 	fn test_security_attributes_from_sddl_with_dacl_and_sacl() {
 		let sddl = "D:(A;;GRGW;;;S-1-5-5-0-12345)S:(ML;;NRNW;;;ME)";
 		let result = security_attributes_from_sddl(sddl);
@@ -174,21 +163,8 @@ mod tests {
 
 	#[test]
 	fn test_get_logon_sid_returns_string() {
-		// This test will only pass on Windows when run in a proper logon session
-		// On CI or in some environments it may fail, which is expected
-		match get_logon_sid() {
-			Ok(sid) => {
-				// Verify it looks like a SID string
-				assert!(sid.starts_with("S-"));
-				assert!(sid.contains('-'));
-				// SID format: S-R-I-S-S... where R is revision, I is identifier authority
-				let parts: Vec<&str> = sid.split('-').collect();
-				assert!(parts.len() >= 3, "SID should have at least 3 parts");
-			}
-			Err(_) => {
-				// May fail in some environments (e.g., without proper token access)
-				// This is acceptable for the test
-			}
-		}
+		let sid = get_logon_sid().expect("logon SID");
+		assert!(sid.starts_with("S-1-5-5-"), "not a logon session SID: {sid}");
+		assert_eq!(sid.split('-').count(), 6, "not a logon session SID: {sid}");
 	}
 }

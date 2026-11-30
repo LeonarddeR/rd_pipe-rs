@@ -6,44 +6,26 @@ This document describes the test coverage for the RD Pipe project and provides g
 
 ## Test Coverage Summary
 
-The project now includes comprehensive unit tests for the following modules:
+Unit tests cover the following modules. Registration (`src/registry.rs`) and the DLL entry points in `src/lib.rs` have no unit tests.
 
-### 1. Registry Module (`src/registry.rs`)
-- **CLSID validation tests**: Verify the GUID is valid and non-zero
-- **Constant validation tests**: Ensure registry paths and constants are properly formatted
-- **Path format tests**: Validate registry key path generation logic
-- **Plugin name consistency tests**: Verify naming consistency across modules
+### 1. Security Descriptor Module (`src/security_descriptor.rs`)
+- **SDDL conversion**: valid SDDL strings convert to a security descriptor; invalid ones fail
+- **Logon SID**: `get_logon_sid` returns a logon session SID (`S-1-5-5-X-Y`)
 
-### 2. Security Descriptor Module (`src/security_descriptor.rs`)
-- **SDDL conversion tests**: Test conversion of valid and invalid SDDL strings to security descriptors
-- **Structure validation tests**: Ensure SECURITY_ATTRIBUTES structures are properly initialized
-- **SID format tests**: Validate SID string format when retrieved
-- **Memory management tests**: Verify proper cleanup of allocated security descriptors
+### 2. RD Pipe Plugin Module (`src/rd_pipe_plugin.rs`)
+- **Pipe SDDL**: grants read/write to the logon SID only, never `GA`, and carries the medium integrity label
+- **Synchronous completion**: `run_overlapped` consumes a synchronous completion without waiting
+- **Disconnect classification**: `ERROR_OPERATION_ABORTED` counts as a client disconnect
 
-### 3. RD Pipe Plugin Module (`src/rd_pipe_plugin.rs`)
-- **Pipe name tests**: Validate named pipe path format and generation
-- **Message constant tests**: Verify XON/XOFF protocol constants
-- **Registry path tests**: Ensure proper registry path formatting
-- **Plugin construction tests**: Test plugin and callback object creation
-- **Listener callback tests**: Validate listener callback functionality
-
-### 4. Library Entry Points (`src/lib.rs`)
-- **Command constant tests**: Verify DllInstall command characters are distinct
-- **CLSID consistency tests**: Ensure CLSID matches across modules
-- **Command parsing tests**: Validate command string parsing logic
-
-### 4b. Overlapped IO Module (`src/overlapped.rs`)
+### 3. Overlapped IO Module (`src/overlapped.rs`)
 - **Completion path**: overlapped `ReadFile` against a real pipe pair completes via `wait_overlapped`
 - **Shutdown path**: signalling the shutdown event cancels a pending read and returns `Shutdown`
 - **Shutdown signal**: `Shutdown::signal` is observable via `is_signalled`/`wait`
 
-### 5. Class Factory Module (`src/class_factory.rs`)
-- **Construction tests**: Verify ClassFactory can be created and converted to IClassFactory
-- **LockServer tests**: Ensure LockServer always succeeds regardless of lock state
-- **Interface IID tests**: Validate supported interface GUIDs (IUnknown, IWTSPlugin)
-- **Debug implementation tests**: Verify Debug trait is properly implemented
+### 4. Class Factory Module (`src/class_factory.rs`)
+- **LockServer**: succeeds for both lock and unlock
 
-### 6. Integration Tests (`tests/`)
+### 5. Integration Tests (`tests/`)
 
 The `tests/` directory holds Cargo integration tests that load the built
 `rd_pipe.dll` artifact and emulate the RDS host side end-to-end. Two
@@ -126,7 +108,6 @@ cargo nextest run --target aarch64-pc-windows-msvc --profile ci
 
 ### Run Tests for Specific Module
 ```bash
-cargo test --lib registry
 cargo test --lib security_descriptor
 cargo test --lib rd_pipe_plugin
 ```
@@ -147,15 +128,10 @@ cargo test --target x86_64-pc-windows-msvc
 All tests are designed for Windows environments only. They will not compile or run on Linux or macOS.
 
 ### Security Context Requirements
-Some tests in `security_descriptor.rs` may behave differently depending on the security context:
-- `test_get_logon_sid_returns_string` may fail in restricted environments or CI without proper logon sessions
-- Tests are designed to handle such failures gracefully
+`test_get_logon_sid_returns_string` needs a logon session, as do the `dvc_emulation` tests that open a named pipe.
 
 ### Registry Access
-Tests that validate registry operations do NOT actually modify the registry. They test:
-- Path formatting and generation
-- Constant values
-- Logic flows
+No test reads or writes the live registry. Registration code has no automated tests.
 
 ### COM Interface Testing
 Full COM interface testing requires:
@@ -258,17 +234,15 @@ Tests run automatically on:
 ## Test Metrics
 
 Current test coverage by module:
-- `registry.rs`: unit tests (constants, GUID, path formatting)
-- `security_descriptor.rs`: unit tests (SDDL, SID, memory management)
+- `security_descriptor.rs`: unit tests (SDDL conversion, logon SID)
 - `overlapped.rs`: unit tests (overlapped completion, shutdown cancellation, shutdown signal)
-- `rd_pipe_plugin.rs`: unit tests (constants, construction, naming, synchronous overlapped completion)
-- `lib.rs`: unit tests (constants, parsing)
-- `class_factory.rs`: unit tests (construction, interfaces, Debug impl)
+- `rd_pipe_plugin.rs`: unit tests (pipe SDDL, synchronous overlapped completion, disconnect classification)
+- `class_factory.rs`: unit tests (LockServer)
 
-**Total**: 32 unit tests + 19 integration tests covering core functionality and end-to-end COM/pipe lifecycle
+**Total**: 13 unit tests + 23 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
 - `tests/dll_smoke.rs`: 5 integration tests (DLL load, exports, bad CLSID/IID, FakeVirtualChannel smoke, HkcuOverride smoke)
-- `tests/dvc_emulation.rs`: 14 integration tests (full plugin lifecycle scenarios)
+- `tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
 
 ## Future Improvements
 
