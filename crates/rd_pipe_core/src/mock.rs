@@ -139,6 +139,13 @@ impl fmt::Debug for Pipe {
 	}
 }
 
+/// Closing the instance ends the connection; unread bytes stay readable.
+impl Drop for Pipe {
+	fn drop(&mut self) {
+		self.inner.update(|state| state.connected = false);
+	}
+}
+
 /// Creates a mocked pipe and its controller.
 pub(crate) fn pipe() -> (Pipe, MockCtrl) {
 	let inner = Arc::new(Inner::default());
@@ -275,5 +282,17 @@ mod tests {
 		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
 		assert!(matches!(pipe.write(b"x"), PipeIo::Done(1)));
 		assert_eq!(ctrl.read(Duration::MAX), b"x");
+	}
+
+	#[test]
+	fn closing_the_instance_disconnects_the_client() {
+		let (pipe, ctrl) = super::pipe();
+		let shutdown = Shutdown::new().expect("shutdown event");
+		ctrl.connect();
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
+		assert!(matches!(pipe.write(b"tail"), PipeIo::Done(4)));
+		drop(pipe);
+		assert!(!ctrl.is_connected());
+		assert_eq!(ctrl.read(Duration::ZERO), b"tail");
 	}
 }
