@@ -67,6 +67,19 @@ struct WriterQueue {
 	queued_chunks: Arc<AtomicUsize>,
 }
 
+/// Joins the writer thread and logs its panic. Returns whether it panicked.
+fn join_writer(writer_thread: thread::JoinHandle<()>) -> bool {
+	let Err(e) = writer_thread.join() else {
+		return false;
+	};
+	event!(
+		name: "pump.writer.panic", Level::ERROR,
+		exception.message = %panic_message(&*e),
+		"pipe writer thread panicked: {{exception.message}}"
+	);
+	true
+}
+
 /// The message of a thread's panic payload.
 fn panic_message(payload: &(dyn Any + Send)) -> &str {
 	payload
@@ -638,24 +651,13 @@ fn run_pipe_pump<W, F>(
 				event!(name: "pump.drain.timeout", Level::TRACE, "drain timed out, cancelling in-flight write");
 				writer_kill.signal();
 			}
-			if let Err(e) = writer_thread.join() {
-				event!(
-					name: "pump.writer.panic", Level::ERROR,
-					exception.message = %panic_message(&*e),
-					"pipe writer thread panicked: {{exception.message}}"
-				);
-			}
+			join_writer(writer_thread);
 			break;
 		}
 		// Client disconnected: reset the instance and accept the next client.
 		event!(name: "pump.reset.start", Level::TRACE, "pipe read loop ended, resetting pipe instance");
 		pipe.disconnect("teardown");
-		if let Err(e) = writer_thread.join() {
-			event!(
-				name: "pump.writer.panic", Level::ERROR,
-				exception.message = %panic_message(&*e),
-				"pipe writer thread panicked: {{exception.message}}"
-			);
+		if join_writer(writer_thread) {
 			break;
 		}
 	}
