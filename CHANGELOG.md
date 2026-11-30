@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-30
+
 ### Changed
 
 - The repository is a Cargo workspace. `crates/rd_pipe_core` holds the

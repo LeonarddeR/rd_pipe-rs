@@ -244,7 +244,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rd_pipe_core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "parking_lot 0.13.0",
  "tracing",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "rd_pipe_ffi"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "libloading",
  "parking_lot 0.13.0",
