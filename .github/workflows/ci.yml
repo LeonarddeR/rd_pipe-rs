@@ -52,6 +52,58 @@ jobs:
       - name: Check generated files are current
         run: git diff --exit-code
 
+  clippy:
+    name: Clippy
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Install rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  hack:
+    name: Check feature combinations
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Install rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: cargo-hack
+      - name: cargo hack check
+        run: cargo hack check --workspace --feature-powerset --all-targets --locked
+
+  udeps:
+    # Nightly-only tool; reported, but not part of all-checks-pass.
+    name: Check unused dependencies
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Install rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-udeps
+        uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: cargo-udeps
+      - name: cargo udeps
+        run: cargo +nightly udeps --workspace --all-targets --all-features --locked
+
   test:
     name: Test (${{ matrix.name }})
     needs: [build, build-arm64x]
@@ -214,7 +266,7 @@ jobs:
     # context instead of naming each job (and re-naming them on every matrix
     # change). alls-green fails if any needed job failed or was skipped.
     name: Check if all checks pass
-    needs: [style, bindings, build, build-arm64x, test]
+    needs: [style, bindings, clippy, hack, build, build-arm64x, test]
     if: always()
     runs-on: ubuntu-latest
     permissions:

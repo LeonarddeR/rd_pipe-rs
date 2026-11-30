@@ -31,7 +31,7 @@ cargo bindgen                                      # regenerate the three bindin
 
 CI matrix targets: `i686`, `x86_64`, `aarch64`, `arm64ec` — all `*-pc-windows-msvc`. Citrix registration code (`registration::add_citrix`/`remove_citrix`) is `#[cfg(target_arch = "x86")]` only.
 
-Lints: `[workspace.lints]` in the root `Cargo.toml` is the Microsoft Pragmatic Rust Guidelines table (M-STATIC-VERIFICATION), inherited by every crate; its only opt-out is `multiple_crate_versions`. Override a lint for one item with `#[expect(..., reason = "...")]`, never `#[allow]` (M-LINT-OVERRIDE-EXPECT). Modules that use windows-core's `#[implement]` carry a module-level `#![expect]` for `as_pointer_underscore`, `inline_always` and `ref_as_ptr`, which its expansions trigger; an item-level `expect` does not reach them. Every `unsafe` block carries a `// SAFETY:` comment that states the invariants it relies on.
+Lints: `[workspace.lints]` in the root `Cargo.toml` is the Microsoft Pragmatic Rust Guidelines table (M-STATIC-VERIFICATION), inherited by every crate; its only opt-out is `multiple_crate_versions`. Override a lint for one item with `#[expect(..., reason = "...")]`, never `#[allow]` (M-LINT-OVERRIDE-EXPECT). Modules that use windows-core's `#[implement]` carry a module-level `#![expect]` for `as_pointer_underscore`, `inline_always` and `ref_as_ptr`, which its expansions trigger; an item-level `expect` does not reach them. Every `unsafe` block carries a `// SAFETY:` comment that states the invariants it relies on. CI gates on `Clippy` (`-D warnings`, all targets and features) and `Check feature combinations` (cargo-hack feature powerset); `Check unused dependencies` (cargo-udeps on nightly) reports without gating.
 
 ## Bindings (windows-rs 0.100)
 
