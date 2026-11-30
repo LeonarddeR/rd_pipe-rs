@@ -18,7 +18,7 @@ default-members = ["crates/rd_pipe_core", "crates/rd_pipe_ffi"]
 resolver = "3"
 
 [workspace.package]
-version = "1.2.0"
+version = "1.2.1"
 publish = false
 authors = ["Leonard de Ruijter <alderuijter@gmail.com>"]
 repository = "https://github.com/leonardder/rd_pipe-rs"
@@ -31,7 +31,7 @@ rust-version = "1.98"
 [workspace.dependencies]
 libloading = { version = "0.9", default-features = false }
 parking_lot = { version = "0.13.0", default-features = false }
-rd_pipe_core = { path = "crates/rd_pipe_core", version = "1.2.0" }
+rd_pipe_core = { path = "crates/rd_pipe_core", version = "1.2.1" }
 serial_test = { version = "4", default-features = false }
 tempfile = { version = "3", default-features = false }
 tracing = { version = "0.1.44", default-features = false }

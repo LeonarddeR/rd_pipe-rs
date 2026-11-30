@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-11-30
+
 ### Changed
 
 - Moved to `windows-core` and `windows-registry` 0.101. The bindings are
