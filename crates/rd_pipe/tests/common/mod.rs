@@ -11,14 +11,14 @@
 )]
 pub mod bindings;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Resolve the path to the built `rd_pipe.dll` for the current Cargo profile and target.
 ///
 /// Resolution order:
 /// 1. `RD_PIPE_DLL_PATH`, if set.
-/// 2. The target directory (`CARGO_TARGET_DIR`, or `target` in the workspace
-///    root) joined with the target triple and profile.
+/// 2. The target directory (`CARGO_TARGET_DIR`, or `target`, relative to the
+///    workspace root) joined with the target triple and profile.
 /// 3. The target directory joined with the profile.
 ///
 /// `cargo test` does NOT build the cdylib for these integration tests
@@ -29,9 +29,9 @@ pub fn dll_path() -> PathBuf {
 		return PathBuf::from(p);
 	}
 
+	let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 	let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-		.map(PathBuf::from)
-		.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+		.map_or_else(|| workspace_root.join("target"), |dir| workspace_root.join(dir));
 
 	let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
 
