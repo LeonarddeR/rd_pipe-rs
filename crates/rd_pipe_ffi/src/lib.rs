@@ -66,12 +66,13 @@ pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_vo
 			let file_appender =
 				tracing_appender::rolling::never(std::env::temp_dir(), "RdPipe.log");
 			let log_level = log_level();
-			tracing_subscriber::fmt()
+			// A failed init leaves logging off.
+			let _ = tracing_subscriber::fmt()
 				.compact()
 				.with_writer(file_appender)
 				.with_ansi(false)
 				.with_max_level(log_level)
-				.init();
+				.try_init();
 			panic::set_hook(Box::new(|info| {
 				let location = info.location();
 				event!(

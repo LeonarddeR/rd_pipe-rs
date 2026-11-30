@@ -20,8 +20,8 @@ use windows_core::{BOOL, HSTRING, PWSTR, Result, WIN32_ERROR};
 use crate::bindings::Windows::Win32::{
 	ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ERROR_NOT_FOUND,
 	GetCurrentProcess, GetTokenInformation, HANDLE, HLOCAL, LocalFree, OpenProcessToken,
-	PSECURITY_DESCRIPTOR, SDDL_REVISION_1, SE_GROUP_LOGON_ID, SECURITY_ATTRIBUTES, TOKEN_GROUPS,
-	TOKEN_QUERY, TokenGroups,
+	PSECURITY_DESCRIPTOR, SDDL_REVISION_1, SE_GROUP_LOGON_ID, SECURITY_ATTRIBUTES,
+	SID_AND_ATTRIBUTES, TOKEN_GROUPS, TOKEN_QUERY, TokenGroups,
 };
 
 /// Memory allocated by Win32 on the local heap; freed with `LocalFree` on drop.
@@ -114,12 +114,15 @@ pub(crate) fn logon_sid() -> Result<String> {
 		)
 		.ok()?;
 
-		let groups = &*buffer.as_ptr().cast::<TOKEN_GROUPS>();
-		let group_slice =
-			std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize);
+		let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
+		let group_count = (*groups).GroupCount;
+		let group_slice = std::slice::from_raw_parts(
+			(&raw const (*groups).Groups).cast::<SID_AND_ATTRIBUTES>(),
+			group_count as usize,
+		);
 		event!(
 			name: "security.token_groups.count", Level::DEBUG,
-			security.token_groups.count = groups.GroupCount,
+			security.token_groups.count = group_count,
 			"token has {{security.token_groups.count}} groups"
 		);
 

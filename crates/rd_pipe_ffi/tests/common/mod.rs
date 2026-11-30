@@ -284,12 +284,6 @@ pub struct DllHandle {
 	lib: &'static Library,
 }
 
-// SAFETY: libloading::Symbol is !Send by default but the underlying function
-// pointer is fine to call from any thread; we never re-bind the Library and
-// process-exit cleanup is the only release path.
-unsafe impl Send for DllHandle {}
-unsafe impl Sync for DllHandle {}
-
 impl DllHandle {
 	/// Returns a process-global handle to the loaded DLL. First call loads
 	/// the DLL; subsequent calls return the same reference. This guarantees

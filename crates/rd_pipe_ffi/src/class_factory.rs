@@ -12,7 +12,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use core::{ffi::c_void, fmt, mem::transmute, ptr::null_mut};
+use core::{ffi::c_void, fmt, ptr::null_mut};
 use tracing::{Level, event, instrument};
 use windows_core::{BOOL, Error, GUID, IUnknown, Interface as _, Result, implement};
 
@@ -64,12 +64,12 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 			IUnknown::IID => {
 				event!(name: "class_factory.create.iunknown", Level::TRACE, "IUnknown requested");
 				let plugin: IUnknown = Plugin::new().into();
-				*robject = unsafe { transmute::<IUnknown, *mut c_void>(plugin) };
+				*robject = plugin.into_raw();
 			}
 			IWTSPlugin::IID => {
 				event!(name: "class_factory.create.iwtsplugin", Level::TRACE, "IWTSPlugin requested");
 				let plugin: IWTSPlugin = Plugin::new().into();
-				*robject = unsafe { transmute::<IWTSPlugin, *mut c_void>(plugin) };
+				*robject = plugin.into_raw();
 			}
 			_ => return Err(Error::from(E_NOINTERFACE)),
 		}
