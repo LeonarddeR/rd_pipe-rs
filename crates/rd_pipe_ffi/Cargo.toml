@@ -38,7 +38,7 @@ pre-release-replacements = [
 pre-release-hook = [
     "cmd",
     "/c",
-    "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo build && cargo test --workspace --all-features",
+    "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo build && cargo test --workspace --all-features",
 ]
 
 [dependencies]

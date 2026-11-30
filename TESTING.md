@@ -32,7 +32,7 @@ Unit tests cover the following modules. The registry writes in `crates/rd_pipe_c
 
 **`crates/rd_pipe_core/tests/bridge.rs`** drives a `Bridge` with an in-memory channel writer and a real named-pipe client: `send` without a client reports `is_not_connected()`; data flows both ways, with XON on connect and XOFF on client disconnect.
 
-**`crates/rd_pipe_core/tests/bridge_mock.rs`** drives a `Bridge::new_mocked` bridge through `MockCtrl`, behind the `test-util` feature. It injects the failures a real pipe rarely shows: a failed client connect is retried, a short or failed write disconnects the client and the next client is accepted, and a failed read writes XOFF. Run it with `cargo test --all-features`.
+**`crates/rd_pipe_core/tests/bridge_mock.rs`** drives a `Bridge::new_mocked` bridge through `MockCtrl`, behind the `test-util` feature. It injects the failures a real pipe rarely shows: a failed client connect is retried, a short or failed write disconnects the client and the next client is accepted, and a failed read writes XOFF. The `mock` module's unit tests check that the mocked pipe acts like a named pipe: data a client writes before it is accepted survives the accept, a client that closed before it is accepted fails the accept with `ERROR_NO_DATA`, and a bridge disconnect discards data the client has not read. Run them with `cargo test --all-features`.
 
 ### 7. DLL Integration Tests (`crates/rd_pipe_ffi/tests/`)
 
@@ -116,7 +116,7 @@ ARM64X DLL):
 
 ```powershell
 $env:RD_PIPE_DLL_PATH = "C:\path\to\rd_pipe.dll"
-cargo nextest run --target aarch64-pc-windows-msvc --profile ci
+cargo nextest run --target aarch64-pc-windows-msvc --profile ci --all-features
 ```
 
 ### Run Tests for Specific Module
@@ -132,7 +132,7 @@ cargo test -- --nocapture
 
 ### Run Tests with Specific Target
 ```bash
-cargo test --target x86_64-pc-windows-msvc
+cargo test --target x86_64-pc-windows-msvc --all-features
 ```
 
 ## Test Limitations and Considerations

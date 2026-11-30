@@ -33,7 +33,7 @@ Requires the MSVC Rust toolchain on Windows, version 1.98 or newer. Cross-platfo
 ```
 cargo build
 cargo build --release --target x86_64-pc-windows-msvc
-cargo test
+cargo test --all-features
 ```
 
 CI targets: `i686`, `x86_64`, `aarch64`, `arm64ec` (all `*-pc-windows-msvc`). Citrix registration is x86-only.
