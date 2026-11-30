@@ -327,7 +327,7 @@ pub fn create_plugin(dll: &DllHandle) -> IWTSPlugin {
 use std::time::{Duration, Instant};
 
 /// Build the pipe path used by the plugin for a given channel name and
-/// channel COM interface address (matches `PIPE_NAME_PREFIX` in rd_pipe_plugin.rs).
+/// channel COM interface address (matches `rd_pipe_core::pipe_name`).
 pub fn pipe_address(channel_name: &str, channel_addr: usize) -> String {
 	format!(r"\\.\pipe\RDPipe_{channel_name}_{channel_addr}")
 }

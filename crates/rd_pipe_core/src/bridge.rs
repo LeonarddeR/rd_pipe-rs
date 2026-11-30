@@ -1,5 +1,5 @@
 // RD Pipe: Windows Remote Desktop Services Dynamic Virtual Channel implementation using named pipes, written in Rust
-// Dynamic Virtual Channel Plugin structs
+// Channel to named pipe bridge
 // Copyright (C) 2022-2026 Leonard de Ruijter <alderuijter@gmail.com>
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as
@@ -12,165 +12,25 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use core::slice;
 use parking_lot::Mutex;
-use std::collections::HashSet;
-use std::fmt;
+use std::io::{self, Write};
 use std::os::windows::io::{AsRawHandle, HandleOrInvalid, OwnedHandle};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
 use tracing::{debug, error, info, instrument, trace, warn};
-use windows_core::{
-	AgileReference, BOOL, BSTR, Error, HSTRING, Interface, OutRef, Result, WIN32_ERROR, implement,
-};
-use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
+use windows_core::{HSTRING, Result, WIN32_ERROR};
 
+use crate::Error;
 use crate::bindings::Windows::Win32::{
-	CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage, ConnectNamedPipe,
-	CreateNamedPipeW, DisconnectNamedPipe, E_POINTER, E_UNEXPECTED, ERROR_BROKEN_PIPE,
-	ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
-	FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, HANDLE, IWTSListener,
-	IWTSListenerCallback, IWTSListenerCallback_Impl, IWTSPlugin, IWTSPlugin_Impl,
-	IWTSVirtualChannel, IWTSVirtualChannelCallback, IWTSVirtualChannelCallback_Impl,
-	IWTSVirtualChannelManager, OVERLAPPED, PIPE_ACCESS_DUPLEX, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-	PIPE_WAIT, ReadFile, WriteFile,
+	ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ERROR_BROKEN_PIPE, ERROR_NO_DATA,
+	ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
+	FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, HANDLE, OVERLAPPED, PIPE_ACCESS_DUPLEX,
+	PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT, ReadFile, WriteFile,
 };
 use crate::overlapped::{OverlappedWait, Shutdown, create_event, run_overlapped};
-use crate::security_descriptor::{get_logon_sid, security_attributes_from_sddl};
-
-pub const REG_PATH: &str = r#"Software\Classes\CLSID\{D1F74DC7-9FDE-45BE-9251-FA72D4064DA3}"#;
-const REG_VALUE_CHANNEL_NAMES: &str = "ChannelNames";
-
-#[derive(Debug, Default)]
-#[implement(IWTSPlugin)]
-pub struct RdPipePlugin;
-
-impl RdPipePlugin {
-	pub fn new() -> Self {
-		Self
-	}
-
-	#[instrument]
-	fn create_listener(
-		&self,
-		channel_mgr: &IWTSVirtualChannelManager,
-		channel_name: String,
-	) -> Result<IWTSListener> {
-		debug!("Creating listener with name {}", channel_name);
-		let callback: IWTSListenerCallback =
-			RdPipeListenerCallback::new(channel_name.clone()).into();
-		let name = format!("{channel_name}\0");
-		unsafe { channel_mgr.CreateListener(name.as_ptr().cast(), 0, &callback) }
-	}
-
-	#[instrument]
-	fn get_channel_names_from_registry(parent_key: &Key) -> windows_core::Result<Vec<String>> {
-		let sub_key = parent_key.open(REG_PATH)?;
-		sub_key.get_multi_string(REG_VALUE_CHANNEL_NAMES)
-	}
-}
-
-impl fmt::Debug for RdPipePlugin_Impl {
-	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-		f.debug_struct("RdPipePlugin_Impl").finish()
-	}
-}
-
-impl IWTSPlugin_Impl for RdPipePlugin_Impl {
-	#[instrument(skip(pchannelmgr))]
-	fn Initialize(
-		&self,
-		pchannelmgr: windows_core::Ref<'_, IWTSVirtualChannelManager>,
-	) -> Result<()> {
-		let channel_mgr = match pchannelmgr.as_ref() {
-			Some(m) => m,
-			None => {
-				error!("No pchannelmgr given when initializing");
-				return Err(Error::from(E_UNEXPECTED));
-			}
-		};
-		let mut channels: Vec<String> = Vec::new();
-		channels.extend(
-			RdPipePlugin::get_channel_names_from_registry(CURRENT_USER).unwrap_or_default(),
-		);
-		channels.extend(
-			RdPipePlugin::get_channel_names_from_registry(LOCAL_MACHINE).unwrap_or_default(),
-		);
-		let channels: HashSet<String> = channels.into_iter().filter(|s| !s.is_empty()).collect();
-		if channels.is_empty() {
-			error!("No channels in registry");
-			return Err(Error::from(E_UNEXPECTED));
-		}
-		for channel_name in channels {
-			self.create_listener(channel_mgr, channel_name)?;
-		}
-		Ok(())
-	}
-
-	fn Connected(&self) -> Result<()> {
-		info!("Client connected");
-		Ok(())
-	}
-
-	fn Disconnected(&self, dwdisconnectcode: u32) -> Result<()> {
-		info!("Client disconnected with {}", dwdisconnectcode);
-		Ok(())
-	}
-
-	fn Terminated(&self) -> Result<()> {
-		info!("Client terminated");
-		Ok(())
-	}
-}
-
-#[derive(Debug)]
-#[implement(IWTSListenerCallback)]
-pub struct RdPipeListenerCallback {
-	name: String,
-}
-
-impl RdPipeListenerCallback {
-	pub fn new(name: String) -> Self {
-		Self { name }
-	}
-}
-
-impl fmt::Debug for RdPipeListenerCallback_Impl {
-	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-		f.debug_struct("RdPipeListenerCallback_Impl").field("name", &self.name).finish()
-	}
-}
-
-impl IWTSListenerCallback_Impl for RdPipeListenerCallback_Impl {
-	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	#[instrument(skip(pchannel, ppcallback))]
-	fn OnNewChannelConnection(
-		&self,
-		pchannel: windows_core::Ref<'_, IWTSVirtualChannel>,
-		data: &BSTR,
-		pbaccept: *mut BOOL,
-		ppcallback: OutRef<'_, IWTSVirtualChannelCallback>,
-	) -> Result<()> {
-		debug!("Creating new callback for channel with name {}", &self.name);
-		let channel = match pchannel.as_ref() {
-			Some(c) => c,
-			None => return Err(Error::from(E_UNEXPECTED)),
-		};
-		if pbaccept.is_null() {
-			return Err(Error::from(E_POINTER));
-		}
-		let pbaccept = unsafe { &mut *pbaccept };
-		*pbaccept = BOOL::from(true);
-		debug!("Creating callback");
-		let callback: IWTSVirtualChannelCallback =
-			RdPipeChannelCallback::new(channel, &self.name)?.into();
-		trace!("Callback {:?} created", callback);
-		ppcallback.write(callback.into())?;
-		Ok(())
-	}
-}
+use crate::security::{SecurityAttributes, logon_sid, pipe_sddl};
 
 const PIPE_NAME_PREFIX: &str = r"\\.\pipe\RDPipe";
 const PIPE_BUFFER_SIZE: u32 = 64 * 1024;
@@ -186,7 +46,16 @@ const WRITE_QUEUE_MAX_CHUNKS: usize = 65536;
 /// client before the in-flight write is cancelled.
 const DRAIN_TIMEOUT_MS: u32 = 2000;
 
-/// Per-connection writer queue handle held in the callback's slot. The
+const MSG_XON: u8 = 0x11;
+const MSG_XOFF: u8 = 0x13;
+
+/// Returns the named-pipe path for a channel; `id` tells channels with the same name apart.
+#[must_use]
+pub fn pipe_name(channel: &str, id: usize) -> String {
+	format!("{PIPE_NAME_PREFIX}_{channel}_{id}")
+}
+
+/// Per-connection writer queue handle held in the bridge's slot. The
 /// counters track queued (not in-flight) payload; they die with the
 /// connection. `sender` must remain the only sender: dropping the slot is
 /// what ends the writer's `recv` loop.
@@ -197,15 +66,8 @@ struct WriterQueue {
 	queued_chunks: Arc<AtomicUsize>,
 }
 
-fn channel_write(channel: &IWTSVirtualChannel, data: &[u8]) -> Result<()> {
-	unsafe { channel.Write(data.len() as u32, data.as_ptr(), None) }.ok()
-}
-
-const MSG_XON: u8 = 0x11;
-const MSG_XOFF: u8 = 0x13;
-
-fn write_flow_control(channel: &IWTSVirtualChannel, byte: u8) -> Result<()> {
-	match channel_write(channel, &[byte]) {
+fn write_flow_control<W: Write>(channel: &mut W, byte: u8) -> io::Result<()> {
+	match channel.write_all(&[byte]).and_then(|()| channel.flush()) {
 		Ok(()) => {
 			trace!("Wrote flow control byte {:#04x} to channel", byte);
 			Ok(())
@@ -217,21 +79,17 @@ fn write_flow_control(channel: &IWTSVirtualChannel, byte: u8) -> Result<()> {
 	}
 }
 
-fn build_pipe_sddl(logon_sid: &str) -> String {
-	format!("D:(A;;GRGW;;;{logon_sid})S:(ML;;NRNW;;;ME)")
-}
-
 /// Result of a single overlapped pipe operation.
 #[derive(Debug)]
 enum PipeIo {
 	Done(u32),
 	Shutdown,
-	Failed(Error),
+	Failed(windows_core::Error),
 }
 
 /// Whether a failed pipe op means the client side is gone rather than a
 /// genuine IO error.
-fn is_disconnect(e: &Error) -> bool {
+fn is_disconnect(e: &windows_core::Error) -> bool {
 	matches!(
 		WIN32_ERROR::from_error(e).map(|code| code.0 as i32),
 		Some(
@@ -309,54 +167,139 @@ fn disconnect_pipe(handle: &OwnedHandle, context: &str) {
 	}
 }
 
-/// COM channel callback. The pipe instance is owned by the pump and writer
-/// threads (via `Arc<OwnedHandle>`), not held here, so the instance closes as
-/// soon as those threads exit — giving a connected client a graceful
-/// end-of-pipe. The callback keeps only the writer queue slot (for
-/// `OnDataReceived`), a `Weak` handle (to disconnect a stalled client without
-/// extending the instance's lifetime), and the shutdown signal (`OnClose`).
+/// Bridges one dynamic virtual channel to one named-pipe instance.
+///
+/// [`Bridge::new`] creates the pipe instance and starts a pump thread that
+/// accepts pipe clients one at a time. Data a client writes goes to the
+/// channel writer; data passed to [`Bridge::send`] goes to the client. The
+/// bridge writes XON (`0x11`) to the channel when a client connects and XOFF
+/// (`0x13`) when it disconnects while the channel is open. The instance stays
+/// claimed across client reconnects.
+///
+/// The pipe instance is owned by the pump and per-connection writer threads,
+/// not by the bridge, so it closes as soon as those threads exit. After
+/// [`Bridge::close`] or drop, a connected client receives the queued data,
+/// then a graceful end-of-pipe.
 #[derive(Debug)]
-#[implement(IWTSVirtualChannelCallback)]
-pub struct RdPipeChannelCallback {
+pub struct Bridge {
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
 	pipe_handle: Weak<OwnedHandle>,
 	shutdown: Arc<Shutdown>,
 }
 
-impl RdPipeChannelCallback {
-	#[instrument]
-	pub fn new(channel: &IWTSVirtualChannel, channel_name: &str) -> Result<Self> {
-		let addr = format!("{}_{}_{}", PIPE_NAME_PREFIX, channel_name, channel.as_raw() as usize);
-		let channel_agile = AgileReference::new(channel)?;
-		debug!("Constructing the callback");
+impl Bridge {
+	/// Creates the pipe instance at `pipe` and starts serving it.
+	///
+	/// The instance accepts only the logon session of the current process
+	/// token. `connect` runs once on the pump thread, before the first client
+	/// is accepted, and returns the writer for data that goes to the channel. The
+	/// bridge flushes that writer after each write.
+	/// `new` returns once the pump has its writer.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the logon SID cannot be read, the pipe instance
+	/// cannot be created (for example because `pipe` is already in use), the
+	/// pump thread cannot be spawned or set up, or `connect` fails.
+	#[instrument(skip_all, fields(pipe = pipe.as_ref()))]
+	pub fn new<W, F>(pipe: impl AsRef<str>, connect: F) -> std::result::Result<Self, Error>
+	where
+		W: Write + 'static,
+		F: FnOnce() -> io::Result<W> + Send + 'static,
+	{
+		let addr = pipe.as_ref().to_owned();
+		debug!("Constructing the bridge");
 
-		let login_sid = get_logon_sid().map_err(|e| {
-			error!("Can't get login sid, {}", e);
-			e
-		})?;
-		let sddl = build_pipe_sddl(&login_sid);
+		let login_sid = logon_sid().inspect_err(|e| error!("Can't get login sid, {}", e))?;
+		let sddl = pipe_sddl(&login_sid);
 		let handle = Arc::new(create_pipe_instance(&addr, &sddl)?);
 		let pipe_handle = Arc::downgrade(&handle);
 		let writer_slot = Arc::new(Mutex::new(None));
 		let shutdown = Arc::new(Shutdown::new()?);
+		let (ready_tx, ready_rx) = mpsc::channel();
 
 		{
 			let writer_slot = writer_slot.clone();
 			let shutdown = shutdown.clone();
 			thread::Builder::new()
 				.name(format!("rd_pipe pump {addr}"))
-				.spawn(move || run_pipe_pump(handle, writer_slot, channel_agile, shutdown, addr))
-				.map_err(|e| {
-					error!("Failed to spawn pipe pump thread: {}", e);
-					Error::from(E_UNEXPECTED)
-				})?;
+				.spawn(move || {
+					run_pipe_pump(handle, writer_slot, connect, shutdown, addr, ready_tx)
+				})
+				.inspect_err(|e| error!("Failed to spawn pipe pump thread: {}", e))
+				.map_err(Error::spawn)?;
 		}
+		ready_rx.recv().map_err(|_| {
+			Error::spawn(io::Error::other("pump thread exited before it was ready"))
+		})??;
 
 		Ok(Self { writer_slot, pipe_handle, shutdown })
 	}
+
+	/// Queues `data` for the connected pipe client.
+	///
+	/// Empty data is accepted and ignored. A chunk of any size is admitted
+	/// while the queued backlog is under budget.
+	///
+	/// # Errors
+	///
+	/// Returns an error for which [`Error::is_not_connected`] is true when no
+	/// client is connected, the writer has stopped, or the queued backlog is
+	/// over budget. In the last case the stalled client is disconnected.
+	pub fn send(&self, data: impl AsRef<[u8]>) -> std::result::Result<(), Error> {
+		let data = data.as_ref();
+		if data.is_empty() {
+			return Ok(());
+		}
+		let chunk = data.to_vec();
+		trace!("Queueing {} received bytes for pipe", chunk.len());
+		let mut writer_lock = self.writer_slot.lock();
+		let Some(queue) = writer_lock.as_ref() else {
+			debug!("Data received without an open named pipe");
+			return Err(Error::not_connected());
+		};
+		let backlog_bytes = queue.queued_bytes.load(Ordering::Relaxed);
+		let backlog_chunks = queue.queued_chunks.load(Ordering::Relaxed);
+		if backlog_bytes >= WRITE_QUEUE_MAX_BYTES || backlog_chunks >= WRITE_QUEUE_MAX_CHUNKS {
+			warn!(
+				"Pipe write backlog over budget ({} bytes, {} chunks); disconnecting stalled client",
+				backlog_bytes, backlog_chunks
+			);
+			writer_lock.take();
+			// The disconnect must stay under the lock: the pump's teardown
+			// take orders the next accept after it.
+			if let Some(handle) = self.pipe_handle.upgrade() {
+				disconnect_pipe(&handle, "stalled client");
+			}
+			return Err(Error::not_connected());
+		}
+		// Increments must precede the send: the writer decrements after recv.
+		queue.queued_bytes.fetch_add(chunk.len(), Ordering::Relaxed);
+		queue.queued_chunks.fetch_add(1, Ordering::Relaxed);
+		match queue.sender.send(chunk) {
+			Ok(()) => Ok(()),
+			Err(_) => {
+				debug!("Pipe writer gone while queueing data");
+				writer_lock.take();
+				Err(Error::not_connected())
+			}
+		}
+	}
+
+	/// Stops the bridge because its channel closed.
+	///
+	/// A connected client receives the data queued so far, for up to two
+	/// seconds, then a graceful end-of-pipe.
+	#[instrument]
+	pub fn close(&self) {
+		// Signal first: the pump's registration recheck observes the signal
+		// under the same lock this take contends on.
+		self.shutdown.signal();
+		self.writer_slot.lock().take();
+	}
 }
 
-impl Drop for RdPipeChannelCallback {
+impl Drop for Bridge {
 	fn drop(&mut self) {
 		self.shutdown.signal();
 	}
@@ -367,10 +310,8 @@ impl Drop for RdPipeChannelCallback {
 fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 	trace!("Creating pipe server with address {}", addr);
 	let handle = unsafe {
-		let attributes = security_attributes_from_sddl(sddl).map_err(|e| {
-			error!("Can't create security attributes, {}", e);
-			e
-		})?;
+		let attributes = SecurityAttributes::from_sddl(sddl)
+			.inspect_err(|e| error!("Can't create security attributes, {}", e))?;
 		CreateNamedPipeW(
 			&HSTRING::from(addr),
 			(FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_ACCESS_DUPLEX) as u32,
@@ -383,34 +324,10 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 		)
 	};
 	OwnedHandle::try_from(unsafe { HandleOrInvalid::from_raw_handle(handle.0) }).map_err(|_| {
-		let e = Error::from_thread();
+		let e = windows_core::Error::from_thread();
 		error!("Error while creating named pipe server: {}", e);
 		e
 	})
-}
-
-/// Keeps the process-wide implicit MTA alive while held, so the pump's
-/// threads stay valid COM callers for their whole lifetime.
-struct MtaGuard(CO_MTA_USAGE_COOKIE);
-
-impl MtaGuard {
-	fn new() -> Option<Self> {
-		match unsafe { CoIncrementMTAUsage() } {
-			Ok(cookie) => Some(Self(cookie)),
-			Err(e) => {
-				error!("CoIncrementMTAUsage failed: {}", e);
-				None
-			}
-		}
-	}
-}
-
-impl Drop for MtaGuard {
-	fn drop(&mut self) {
-		unsafe {
-			let _ = CoDecrementMTAUsage(self.0);
-		}
-	}
 }
 
 /// Accept/read loop for one channel. Runs on a dedicated thread; owns the
@@ -420,29 +337,36 @@ impl Drop for MtaGuard {
 /// the pump returns without disconnecting: the last handle references drop,
 /// the instance closes, and a still-connected client observes a graceful
 /// end-of-pipe rather than a forced disconnect.
-#[instrument(skip(handle, writer_slot, channel_agile, shutdown))]
-fn run_pipe_pump(
+#[instrument(skip(handle, writer_slot, connect, shutdown, ready))]
+fn run_pipe_pump<W, F>(
 	handle: Arc<OwnedHandle>,
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
-	channel_agile: AgileReference<IWTSVirtualChannel>,
+	connect: F,
 	shutdown: Arc<Shutdown>,
 	addr: String,
-) {
-	let _mta = MtaGuard::new();
+	ready: Sender<std::result::Result<(), Error>>,
+) where
+	W: Write,
+	F: FnOnce() -> io::Result<W>,
+{
 	let op_event = match create_event() {
 		Ok(e) => e,
 		Err(e) => {
 			error!("Can't create pump op event: {}", e);
+			let _ = ready.send(Err(e.into()));
 			return;
 		}
 	};
-	let channel = match channel_agile.resolve() {
+	let mut channel = match connect() {
 		Ok(c) => c,
 		Err(e) => {
-			error!("Can't resolve channel reference: {}", e);
+			error!("Can't open channel writer: {}", e);
+			let _ = ready.send(Err(windows_core::Error::from(e).into()));
 			return;
 		}
 	};
+	let _ = ready.send(Ok(()));
+	drop(ready);
 	let mut buf = vec![0u8; PIPE_BUFFER_SIZE as usize];
 	while !shutdown.is_signalled() {
 		trace!("Initiate connection to pipe client");
@@ -469,7 +393,7 @@ fn run_pipe_pump(
 			(Err(e), _) | (_, Err(e)) => {
 				error!("Can't create writer control events: {}", e);
 				shutdown.signal();
-				let _ = write_flow_control(&channel, MSG_XOFF);
+				let _ = write_flow_control(&mut channel, MSG_XOFF);
 				break;
 			}
 		};
@@ -500,13 +424,13 @@ fn run_pipe_pump(
 					error!("Failed to spawn pipe writer thread: {}", e);
 					writer_slot.lock().take();
 					shutdown.signal();
-					let _ = write_flow_control(&channel, MSG_XOFF);
+					let _ = write_flow_control(&mut channel, MSG_XOFF);
 					break;
 				}
 			}
 		};
 
-		if write_flow_control(&channel, MSG_XON).is_err() {
+		if write_flow_control(&mut channel, MSG_XON).is_err() {
 			shutdown.signal();
 		}
 
@@ -518,7 +442,7 @@ fn run_pipe_pump(
 				}
 				PipeIo::Done(n) => {
 					trace!("read {} bytes", n);
-					match channel_write(&channel, &buf[..n as usize]) {
+					match channel.write_all(&buf[..n as usize]).and_then(|()| channel.flush()) {
 						Ok(()) => trace!("Wrote {} bytes to channel", n),
 						Err(e) => {
 							error!("Error during write to channel: {}", e);
@@ -529,7 +453,7 @@ fn run_pipe_pump(
 				}
 				PipeIo::Shutdown => {
 					trace!("Shutdown signalled inside reader loop");
-					let _ = write_flow_control(&channel, MSG_XOFF);
+					let _ = write_flow_control(&mut channel, MSG_XOFF);
 					break;
 				}
 				PipeIo::Failed(e) => {
@@ -538,7 +462,7 @@ fn run_pipe_pump(
 					} else {
 						error!("Error reading from pipe client: {}", e);
 					}
-					let _ = write_flow_control(&channel, MSG_XOFF);
+					let _ = write_flow_control(&mut channel, MSG_XOFF);
 					break;
 				}
 			}
@@ -629,92 +553,14 @@ fn run_pipe_writer(
 	trace!("Pipe writer exiting");
 }
 
-impl fmt::Debug for RdPipeChannelCallback_Impl {
-	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-		f.debug_struct("RdPipeChannelCallback_Impl")
-			.field("has_pipe_writer", &self.writer_slot.try_lock().map(|g| g.is_some()))
-			.field("shutdown_signalled", &self.shutdown.is_signalled())
-			.finish()
-	}
-}
-
-impl IWTSVirtualChannelCallback_Impl for RdPipeChannelCallback_Impl {
-	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	#[instrument(skip(self))]
-	fn OnDataReceived(&self, cbsize: u32, pbuffer: *const u8) -> Result<()> {
-		debug!("Data received, buffer has size {}", cbsize);
-		if cbsize == 0 {
-			return Ok(());
-		}
-		if pbuffer.is_null() {
-			return Err(Error::from(E_POINTER));
-		}
-		let chunk = unsafe { slice::from_raw_parts(pbuffer, cbsize as usize) }.to_vec();
-		trace!("Queueing {} received bytes for pipe", cbsize);
-		let mut writer_lock = self.writer_slot.lock();
-		let Some(queue) = writer_lock.as_ref() else {
-			debug!("Data received without an open named pipe");
-			return Err(WIN32_ERROR(ERROR_PIPE_NOT_CONNECTED as u32).into());
-		};
-		let backlog_bytes = queue.queued_bytes.load(Ordering::Relaxed);
-		let backlog_chunks = queue.queued_chunks.load(Ordering::Relaxed);
-		if backlog_bytes >= WRITE_QUEUE_MAX_BYTES || backlog_chunks >= WRITE_QUEUE_MAX_CHUNKS {
-			warn!(
-				"Pipe write backlog over budget ({} bytes, {} chunks); disconnecting stalled client",
-				backlog_bytes, backlog_chunks
-			);
-			writer_lock.take();
-			// The disconnect must stay under the lock: the pump's teardown
-			// take orders the next accept after it.
-			if let Some(handle) = self.pipe_handle.upgrade() {
-				disconnect_pipe(&handle, "stalled client");
-			}
-			return Err(WIN32_ERROR(ERROR_PIPE_NOT_CONNECTED as u32).into());
-		}
-		// Increments must precede the send: the writer decrements after recv.
-		queue.queued_bytes.fetch_add(chunk.len(), Ordering::Relaxed);
-		queue.queued_chunks.fetch_add(1, Ordering::Relaxed);
-		match queue.sender.send(chunk) {
-			Ok(()) => Ok(()),
-			Err(_) => {
-				debug!("Pipe writer gone while queueing data");
-				writer_lock.take();
-				Err(WIN32_ERROR(ERROR_PIPE_NOT_CONNECTED as u32).into())
-			}
-		}
-	}
-
-	#[instrument]
-	fn OnClose(&self) -> Result<()> {
-		// Signal first: the pump's registration recheck observes the signal
-		// under the same lock this take contends on.
-		self.shutdown.signal();
-		self.writer_slot.lock().take();
-		Ok(())
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 
 	#[test]
-	fn test_build_pipe_sddl_grants_read_write_only() {
-		let sddl = build_pipe_sddl("S-1-5-5-0-12345");
-		assert!(sddl.contains("(A;;GRGW;;;S-1-5-5-0-12345)"));
-		assert!(!sddl.contains("GA"));
-	}
-
-	#[test]
-	fn test_build_pipe_sddl_has_medium_integrity_label() {
-		let sddl = build_pipe_sddl("S-1-5-5-0-12345");
-		assert!(sddl.contains("S:(ML;;NRNW;;;ME)"));
-	}
-
-	#[test]
 	fn run_overlapped_consumes_sync_completion_without_waiting() {
 		use crate::overlapped::test_util::{make_server, open_client};
-		use std::io::{Read, Write};
+		use std::io::Read;
 
 		let addr = r"\\.\pipe\rd_pipe_sync_completion_test";
 		let server = make_server(addr);

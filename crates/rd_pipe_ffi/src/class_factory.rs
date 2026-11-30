@@ -20,7 +20,7 @@ use crate::bindings::Windows::Win32::{
 	CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_POINTER, IClassFactory, IClassFactory_Impl, IWTSPlugin,
 };
 
-use crate::rd_pipe_plugin::RdPipePlugin;
+use crate::plugin::Plugin;
 
 #[derive(Debug)]
 #[implement(IClassFactory)]
@@ -58,12 +58,12 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 		match riid {
 			IUnknown::IID => {
 				trace!("Requested IUnknown");
-				let plugin: IUnknown = RdPipePlugin::new().into();
+				let plugin: IUnknown = Plugin::new().into();
 				*robject = unsafe { transmute::<IUnknown, *mut c_void>(plugin) };
 			}
 			IWTSPlugin::IID => {
 				trace!("Requested IWTSPlugin");
-				let plugin: IWTSPlugin = RdPipePlugin::new().into();
+				let plugin: IWTSPlugin = Plugin::new().into();
 				*robject = unsafe { transmute::<IWTSPlugin, *mut c_void>(plugin) };
 			}
 			_ => return Err(Error::from(E_NOINTERFACE)),

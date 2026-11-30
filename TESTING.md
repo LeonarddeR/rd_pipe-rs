@@ -6,35 +6,42 @@ This document describes the test coverage for the RD Pipe project and provides g
 
 ## Test Coverage Summary
 
-Unit tests cover the following modules. Registration (`crates/rd_pipe/src/registry.rs`) and the DLL entry points in `crates/rd_pipe/src/lib.rs` have no unit tests.
+Unit tests cover the following modules. The registry writes in `crates/rd_pipe_core/src/registration.rs` and the DLL entry points in `crates/rd_pipe_ffi/src/lib.rs` have no tests: registry transactions fail on a private test hive.
 
-### 1. Security Descriptor Module (`crates/rd_pipe/src/security_descriptor.rs`)
+### 1. Security Module (`crates/rd_pipe_core/src/security.rs`)
 - **SDDL conversion**: valid SDDL strings convert to a security descriptor; invalid ones fail
-- **Logon SID**: `get_logon_sid` returns a logon session SID (`S-1-5-5-X-Y`)
-
-### 2. RD Pipe Plugin Module (`crates/rd_pipe/src/rd_pipe_plugin.rs`)
+- **Logon SID**: `logon_sid` returns a logon session SID (`S-1-5-5-X-Y`)
 - **Pipe SDDL**: grants read/write to the logon SID only, never `GA`, and carries the medium integrity label
+
+### 2. Bridge Module (`crates/rd_pipe_core/src/bridge.rs`)
 - **Synchronous completion**: `run_overlapped` consumes a synchronous completion without waiting
 - **Disconnect classification**: `ERROR_OPERATION_ABORTED` counts as a client disconnect
 
-### 3. Overlapped IO Module (`crates/rd_pipe/src/overlapped.rs`)
+### 3. Overlapped IO Module (`crates/rd_pipe_core/src/overlapped.rs`)
 - **Completion path**: overlapped `ReadFile` against a real pipe pair completes via `wait_overlapped`
 - **Shutdown path**: signalling the shutdown event cancels a pending read and returns `Shutdown`
 - **Shutdown signal**: `Shutdown::signal` is observable via `is_signalled`/`wait`
 
-### 4. Class Factory Module (`crates/rd_pipe/src/class_factory.rs`)
+### 4. Registration Module (`crates/rd_pipe_core/src/registration.rs`)
+- **Flag parsing**: `Flags::parse` reads each flag letter, ignores case and ignores unknown letters
+
+### 5. Class Factory Module (`crates/rd_pipe_ffi/src/class_factory.rs`)
 - **LockServer**: succeeds for both lock and unlock
 
-### 5. Integration Tests (`crates/rd_pipe/tests/`)
+### 6. Core Integration Tests (`crates/rd_pipe_core/tests/`)
 
-The `crates/rd_pipe/tests/` directory holds Cargo integration tests that load the built
+**`crates/rd_pipe_core/tests/bridge.rs`** drives a `Bridge` with an in-memory channel writer and a real named-pipe client: `send` without a client reports `is_not_connected()`; data flows both ways, with XON on connect and XOFF on client disconnect.
+
+### 7. DLL Integration Tests (`crates/rd_pipe_ffi/tests/`)
+
+The `crates/rd_pipe_ffi/tests/` directory holds Cargo integration tests that load the built
 `rd_pipe.dll` artifact and emulate the RDS host side end-to-end. Two
 binaries:
 
-- **`crates/rd_pipe/tests/dll_smoke.rs`** — confirms DLL exports resolve and
+- **`crates/rd_pipe_ffi/tests/dll_smoke.rs`** — confirms DLL exports resolve and
   `DllGetClassObject` rejects bad CLSID/IID with the expected HRESULTs.
   Implicitly verifies `DllMain(DLL_PROCESS_ATTACH)` succeeded.
-- **`crates/rd_pipe/tests/dvc_emulation.rs`** — drives the full plugin lifecycle:
+- **`crates/rd_pipe_ffi/tests/dvc_emulation.rs`** — drives the full plugin lifecycle:
   factory creation, `Initialize` against a fake `IWTSVirtualChannelManager`,
   `OnNewChannelConnection`, named-pipe data round-trips in both directions,
   XON/XOFF flow control, client reconnect against the still-claimed pipe
@@ -45,7 +52,7 @@ binaries:
   teardown on channel write failure and on callback release without
   `OnClose`, and multi-channel listener creation.
 
-A shared helper module `crates/rd_pipe/tests/common/mod.rs` provides:
+A shared helper module `crates/rd_pipe_ffi/tests/common/mod.rs` provides:
 
 - `dll_path()` — locates the cdylib for the current target. Run `cargo build --target <triple>` before `cargo test --target <triple>`; `cargo test` does not build the cdylib for these integration tests because they load the DLL via `libloading` at runtime (no link dependency).
 - `HkcuOverride` — RAII guard that loads a private hive via
@@ -54,7 +61,7 @@ A shared helper module `crates/rd_pipe/tests/common/mod.rs` provides:
 - `FakeChannelMgr`, `FakeListener`, `FakeVirtualChannel` — minimal
   `windows_core::implement` stubs for the host-side COM interfaces,
   with `Mutex`-guarded event logs for assertions.
-- `bindings` — the generated `crates/rd_pipe/tests/common/bindings.rs` with the COM
+- `bindings` — the generated `crates/rd_pipe_ffi/tests/common/bindings.rs` with the COM
   interfaces, registry functions and constants the tests use. Regenerate
   with `cargo bindgen` (`crates/rd_pipe_bindgen/tests.txt` lists the names).
 - `connect_pipe_client` (a byte-mode pipe client is a plain
@@ -94,7 +101,7 @@ This emits `target/nextest/ci/junit.xml` consumed by the CI report step.
 ### Override the DLL path
 
 Integration tests load `rd_pipe.dll` via `libloading` at runtime. By default
-`crates/rd_pipe/tests/common/mod.rs::dll_path()` resolves the DLL from
+`crates/rd_pipe_ffi/tests/common/mod.rs::dll_path()` resolves the DLL from
 `target/<triple>/<profile>/rd_pipe.dll`, then from `target/<profile>/rd_pipe.dll`.
 `CARGO_TARGET_DIR` replaces `target`; a relative value is taken from the
 workspace root. `<profile>` is the Cargo output
@@ -110,8 +117,8 @@ cargo nextest run --target aarch64-pc-windows-msvc --profile ci
 
 ### Run Tests for Specific Module
 ```bash
-cargo test --lib security_descriptor
-cargo test --lib rd_pipe_plugin
+cargo test -p rd_pipe_core --lib security
+cargo test -p rd_pipe_core --lib bridge
 ```
 
 ### Run Tests with Output
@@ -146,7 +153,7 @@ These are not easily testable in unit tests and require integration testing in a
 ## Areas Needing Additional Coverage
 
 ### Now Covered
-1. **Integration Tests**: End-to-end tests via `crates/rd_pipe/tests/dll_smoke.rs` and `crates/rd_pipe/tests/dvc_emulation.rs`
+1. **Integration Tests**: End-to-end tests via `crates/rd_pipe_ffi/tests/dll_smoke.rs` and `crates/rd_pipe_ffi/tests/dvc_emulation.rs`
 2. **Named Pipe Tests**: Pipe server creation and client communication exercised in scenarios 4–8
 3. **Channel Callback Tests**: Virtual channel data flow in scenarios 5–8
 
@@ -236,15 +243,17 @@ Tests run automatically on:
 ## Test Metrics
 
 Current test coverage by module:
-- `security_descriptor.rs`: unit tests (SDDL conversion, logon SID)
+- `security.rs`: unit tests (SDDL conversion, logon SID, pipe SDDL)
 - `overlapped.rs`: unit tests (overlapped completion, shutdown cancellation, shutdown signal)
-- `rd_pipe_plugin.rs`: unit tests (pipe SDDL, synchronous overlapped completion, disconnect classification)
+- `bridge.rs`: unit tests (synchronous overlapped completion, disconnect classification)
+- `registration.rs`: unit tests (flag parsing)
 - `class_factory.rs`: unit tests (LockServer)
 
-**Total**: 13 unit tests + 23 integration tests covering core functionality and end-to-end COM/pipe lifecycle
+**Total**: 16 unit tests + 25 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
-- `crates/rd_pipe/tests/dll_smoke.rs`: 5 integration tests (DLL load, exports, bad CLSID/IID, FakeVirtualChannel smoke, HkcuOverride smoke)
-- `crates/rd_pipe/tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
+- `crates/rd_pipe_core/tests/bridge.rs`: 2 integration tests (no client, data both ways with flow control)
+- `crates/rd_pipe_ffi/tests/dll_smoke.rs`: 5 integration tests (DLL load, exports, bad CLSID/IID, FakeVirtualChannel smoke, HkcuOverride smoke)
+- `crates/rd_pipe_ffi/tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
 
 ## Future Improvements
 

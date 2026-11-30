@@ -1,0 +1,21 @@
+[package]
+name = "rd_pipe_core"
+description = "Bridges Remote Desktop dynamic virtual channels to named pipes"
+version.workspace = true
+publish.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+license.workspace = true
+categories.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[package.metadata.release]
+tag = false
+
+[dependencies]
+parking_lot.workspace = true
+tracing = { workspace = true, features = ["std", "attributes"] }
+windows-core = { workspace = true, features = ["std"] }
+windows-registry = { workspace = true, features = ["std"] }
