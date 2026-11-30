@@ -78,15 +78,16 @@ use self::bindings::Windows::Win32::{
 	ACCESS_MASK, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, RegLoadAppKeyW, RegOverridePredefKey,
 };
 use std::io;
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 use windows_core::{HSTRING, WIN32_ERROR};
 
 /// RAII guard that:
-/// 1. Loads a private hive file via `RegLoadAppKeyW`.
+/// 1. Loads a private hive file, created in a fresh temp directory, via
+///    `RegLoadAppKeyW`.
 /// 2. Redirects `HKEY_CURRENT_USER` for this process to that hive via
 ///    `RegOverridePredefKey`.
 /// 3. On drop: clears the override, closes the hive (via `Key`'s Drop),
-///    deletes the temp file.
+///    deletes the temp directory.
 ///
 /// Isolates `HKEY_CURRENT_USER` reads and writes for the current process to
 /// the private hive. Other predefined hives (notably `HKEY_LOCAL_MACHINE`)
@@ -94,22 +95,17 @@ use windows_core::{HSTRING, WIN32_ERROR};
 /// test. The plugin's `Initialize` for example reads `ChannelNames` from
 /// both HKCU and HKLM; only HKCU is isolated here.
 pub struct HkcuOverride {
-	// Field order: `hive` Drop runs before `_file` Drop. `Key`'s Drop calls
-	// `RegCloseKey`. NamedTempFile's Drop deletes the file.
+	// Field order: `hive` Drop runs before `_dir` Drop. `Key`'s Drop calls
+	// `RegCloseKey`. TempDir's Drop deletes the directory and the hive files.
 	hive: windows_registry::Key,
-	_file: NamedTempFile,
+	_dir: TempDir,
 }
 
 impl HkcuOverride {
 	pub fn new() -> io::Result<Self> {
-		// Reserve a unique filename, then delete the file so RegLoadAppKey
-		// can create a hive at that path. NamedTempFile keeps the path
-		// reserved for cleanup-on-drop.
-		let temp =
-			tempfile::Builder::new().prefix("rd_pipe_test_hive_").suffix(".dat").tempfile()?;
-		let path = temp.path().to_owned();
-		// Remove the empty file; RegLoadAppKey requires no file at the path.
-		std::fs::remove_file(&path)?;
+		// RegLoadAppKey creates the hive at a path with no file yet.
+		let dir = tempfile::Builder::new().prefix("rd_pipe_test_hive_").tempdir()?;
+		let path = dir.path().join("hive.dat");
 
 		let mut raw_hive = HKEY::default();
 		let rc = unsafe {
@@ -130,7 +126,7 @@ impl HkcuOverride {
 		// hive's Drop will close the handle on failure.
 		WIN32_ERROR(rc.0 as u32).ok()?;
 
-		Ok(Self { hive, _file: temp })
+		Ok(Self { hive, _dir: dir })
 	}
 
 	/// Write `ChannelNames` (REG_MULTI_SZ) at the plugin's CLSID subkey
@@ -145,8 +141,8 @@ impl HkcuOverride {
 impl Drop for HkcuOverride {
 	fn drop(&mut self) {
 		// Restore HKCU first so subsequent code in this process sees the
-		// real hive. The `hive` Key's Drop closes the handle; NamedTempFile
-		// deletes the file.
+		// real hive. The `hive` Key's Drop closes the handle; TempDir
+		// deletes the directory.
 		unsafe {
 			let _ = RegOverridePredefKey(HKEY_CURRENT_USER, None);
 		}
