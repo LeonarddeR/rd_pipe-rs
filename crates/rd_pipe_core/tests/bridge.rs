@@ -99,3 +99,21 @@ fn data_flows_both_ways_with_flow_control() {
 	drop(client);
 	assert!(wait_until(|| sink.bytes().last() == Some(&XOFF)), "no XOFF, got {:?}", sink.bytes());
 }
+
+#[test]
+fn buffered_channel_writer_is_flushed() {
+	let pipe = pipe_name("core_buffered", std::process::id() as usize);
+	let sink = Sink::default();
+	let _bridge = Bridge::new(&pipe, {
+		let sink = sink.clone();
+		move || Ok(io::BufWriter::new(sink))
+	})
+	.expect("bridge");
+
+	let mut client = connect_client(&pipe);
+	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
+
+	client.write_all(b"up").expect("client write");
+	let expected: Vec<u8> = [&[XON][..], b"up"].concat();
+	assert!(wait_until(|| sink.bytes() == expected), "got {:?}", sink.bytes());
+}

@@ -67,7 +67,7 @@ struct WriterQueue {
 }
 
 fn write_flow_control<W: Write>(channel: &mut W, byte: u8) -> io::Result<()> {
-	match channel.write_all(&[byte]) {
+	match channel.write_all(&[byte]).and_then(|()| channel.flush()) {
 		Ok(()) => {
 			trace!("Wrote flow control byte {:#04x} to channel", byte);
 			Ok(())
@@ -192,7 +192,8 @@ impl Bridge {
 	///
 	/// The instance accepts only the logon session of the current process
 	/// token. `connect` runs once on the pump thread, before the first client
-	/// is accepted, and returns the writer for data that goes to the channel.
+	/// is accepted, and returns the writer for data that goes to the channel. The
+	/// bridge flushes that writer after each write.
 	/// `new` returns once the pump has its writer.
 	///
 	/// # Errors
@@ -441,7 +442,7 @@ fn run_pipe_pump<W, F>(
 				}
 				PipeIo::Done(n) => {
 					trace!("read {} bytes", n);
-					match channel.write_all(&buf[..n as usize]) {
+					match channel.write_all(&buf[..n as usize]).and_then(|()| channel.flush()) {
 						Ok(()) => trace!("Wrote {} bytes to channel", n),
 						Err(e) => {
 							error!("Error during write to channel: {}", e);
