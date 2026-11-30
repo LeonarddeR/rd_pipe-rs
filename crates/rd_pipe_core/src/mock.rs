@@ -66,7 +66,12 @@ pub struct MockCtrl {
 impl MockCtrl {
 	/// Opens the pipe as a new client; the bridge accepts it when it next waits for one.
 	pub fn connect(&self) {
-		self.update(|s| s.client_waiting = true);
+		self.update(|s| {
+			s.client_waiting = true;
+			s.client_closed = false;
+			s.to_bridge.clear();
+			s.to_client.clear();
+		});
 	}
 
 	/// Writes `data` from the client to the bridge.
@@ -77,10 +82,17 @@ impl MockCtrl {
 	/// Returns the bytes the bridge wrote to the client, waiting up to `timeout` for any.
 	#[must_use]
 	pub fn read(&self, timeout: Duration) -> Vec<u8> {
-		let deadline = Instant::now() + timeout;
+		let deadline = Instant::now().checked_add(timeout);
 		let mut state = self.inner.state.lock();
-		while state.to_client.is_empty() && Instant::now() < deadline {
-			self.inner.changed.wait_until(&mut state, deadline);
+		while state.to_client.is_empty() {
+			match deadline {
+				Some(deadline) => {
+					if self.inner.changed.wait_until(&mut state, deadline).timed_out() {
+						break;
+					}
+				}
+				None => self.inner.changed.wait(&mut state),
+			}
 		}
 		std::mem::take(&mut state.to_client)
 	}
@@ -151,10 +163,10 @@ impl Pipe {
 				return failed(ERROR_GEN_FAILURE);
 			}
 			if std::mem::take(&mut state.client_waiting) {
+				if state.client_closed {
+					return failed(ERROR_NO_DATA as u32);
+				}
 				state.connected = true;
-				state.client_closed = false;
-				state.to_bridge.clear();
-				state.to_client.clear();
 				return PipeIo::Done(0);
 			}
 			if shutdown.is_signalled() {
@@ -217,7 +229,60 @@ impl Pipe {
 		state.connected = false;
 		state.client_closed = false;
 		state.to_bridge.clear();
+		state.to_client.clear();
 		drop(state);
 		self.inner.changed.notify_all();
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn early_client_write_survives_accept() {
+		let (pipe, ctrl) = super::pipe();
+		let shutdown = Shutdown::new().expect("shutdown event");
+		ctrl.connect();
+		ctrl.write(b"early");
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
+
+		shutdown.signal();
+		let mut buf = [0u8; 8];
+		assert!(matches!(pipe.read(&shutdown, &mut buf), PipeIo::Done(5)));
+		assert_eq!(&buf[..5], b"early");
+	}
+
+	#[test]
+	fn client_closed_before_accept_fails_accept() {
+		let (pipe, ctrl) = super::pipe();
+		let shutdown = Shutdown::new().expect("shutdown event");
+		ctrl.connect();
+		ctrl.disconnect();
+		assert!(matches!(
+			pipe.connect(&shutdown),
+			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_NO_DATA as u32).into()
+		));
+	}
+
+	#[test]
+	fn bridge_disconnect_discards_unread_client_data() {
+		let (pipe, ctrl) = super::pipe();
+		let shutdown = Shutdown::new().expect("shutdown event");
+		ctrl.connect();
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
+		assert!(matches!(pipe.write(b"lost"), PipeIo::Done(4)));
+		pipe.disconnect();
+		assert!(ctrl.read(Duration::ZERO).is_empty());
+	}
+
+	#[test]
+	fn read_accepts_unbounded_timeout() {
+		let (pipe, ctrl) = super::pipe();
+		let shutdown = Shutdown::new().expect("shutdown event");
+		ctrl.connect();
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
+		assert!(matches!(pipe.write(b"x"), PipeIo::Done(1)));
+		assert_eq!(ctrl.read(Duration::MAX), b"x");
 	}
 }

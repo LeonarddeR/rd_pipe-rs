@@ -265,8 +265,8 @@ impl Bridge {
 	///
 	/// # Errors
 	///
-	/// Returns an error if the shutdown event cannot be created or the pump
-	/// thread cannot be spawned.
+	/// Returns an error if the shutdown event cannot be created, the pump
+	/// thread cannot be spawned or set up, or `connect` fails.
 	#[cfg(feature = "test-util")]
 	pub fn new_mocked<W, F>(connect: F) -> std::result::Result<(Self, crate::MockCtrl), Error>
 	where

@@ -46,7 +46,7 @@ fn short_write_disconnects_client_and_next_client_is_accepted() {
 }
 
 #[test]
-fn write_error_disconnects_client() {
+fn write_error_disconnects_client_and_next_client_is_accepted() {
 	let (bridge, ctrl, sink) = mocked_bridge();
 	ctrl.connect();
 	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
@@ -55,6 +55,9 @@ fn write_error_disconnects_client() {
 	bridge.send(b"chunk").expect("send");
 	assert!(wait_until(|| !ctrl.is_connected()), "client still connected");
 	assert!(wait_until(|| sink.bytes() == [XON, XOFF]), "no XOFF, got {:?}", sink.bytes());
+
+	ctrl.connect();
+	assert!(wait_until(|| sink.bytes() == [XON, XOFF, XON]), "no XON, got {:?}", sink.bytes());
 }
 
 #[test]
