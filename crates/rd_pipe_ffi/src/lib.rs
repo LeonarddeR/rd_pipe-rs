@@ -262,12 +262,12 @@ pub extern "system" fn DllInstall(install: BOOL, cmd_line: PCWSTR) -> HRESULT {
 			return E_INVALIDARG;
 		}
 	};
-	if arguments.is_empty() {
+	let arguments: Vec<&str> = arguments.split_whitespace().collect();
+	let Some((flag_arg, channel_names)) = arguments.split_first() else {
 		event!(name: "install.args.empty", Level::ERROR, "no arguments provided");
 		return E_INVALIDARG;
-	}
-	let arguments: Vec<&str> = arguments.split(' ').collect();
-	let flags = Flags::parse(arguments[0]);
+	};
+	let flags = Flags::parse(flag_arg);
 	#[cfg(not(target_arch = "x86"))]
 	if flags.citrix {
 		event!(
@@ -279,7 +279,7 @@ pub extern "system" fn DllInstall(install: BOOL, cmd_line: PCWSTR) -> HRESULT {
 	}
 	let scope_hkey = if flags.local_machine { LOCAL_MACHINE } else { CURRENT_USER };
 	if install {
-		self::install(flags, scope_hkey, &arguments[1..])
+		self::install(flags, scope_hkey, channel_names)
 	} else {
 		uninstall(flags, scope_hkey)
 	}
