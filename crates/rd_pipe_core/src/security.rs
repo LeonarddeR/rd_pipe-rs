@@ -36,9 +36,35 @@ impl Drop for LocalMem {
 }
 
 /// `SECURITY_ATTRIBUTES` whose security descriptor is freed when the value drops.
-pub struct SecurityAttributes {
+pub(crate) struct SecurityAttributes {
 	attributes: SECURITY_ATTRIBUTES,
 	_descriptor: LocalMem,
+}
+
+impl SecurityAttributes {
+	/// Converts an SDDL string into security attributes.
+	#[instrument]
+	pub(crate) fn from_sddl(sddl: &str) -> Result<Self> {
+		trace!("Converting SDDL to security descriptor: {}", sddl);
+		let mut security_descriptor: PSECURITY_DESCRIPTOR = PSECURITY_DESCRIPTOR::default();
+		unsafe {
+			ConvertStringSecurityDescriptorToSecurityDescriptorW(
+				&HSTRING::from(sddl),
+				SDDL_REVISION_1 as u32,
+				&mut security_descriptor,
+				None,
+			)
+		}
+		.ok()?;
+		Ok(Self {
+			attributes: SECURITY_ATTRIBUTES {
+				nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+				lpSecurityDescriptor: security_descriptor.0,
+				bInheritHandle: BOOL::from(false),
+			},
+			_descriptor: LocalMem(HANDLE(security_descriptor.0)),
+		})
+	}
 }
 
 impl Deref for SecurityAttributes {
@@ -49,31 +75,14 @@ impl Deref for SecurityAttributes {
 	}
 }
 
-#[instrument]
-pub fn security_attributes_from_sddl(sddl: &str) -> Result<SecurityAttributes> {
-	trace!("Converting SDDL to security descriptor: {}", sddl);
-	let mut security_descriptor: PSECURITY_DESCRIPTOR = PSECURITY_DESCRIPTOR::default();
-	unsafe {
-		ConvertStringSecurityDescriptorToSecurityDescriptorW(
-			&HSTRING::from(sddl),
-			SDDL_REVISION_1 as u32,
-			&mut security_descriptor,
-			None,
-		)
-	}
-	.ok()?;
-	Ok(SecurityAttributes {
-		attributes: SECURITY_ATTRIBUTES {
-			nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-			lpSecurityDescriptor: security_descriptor.0,
-			bInheritHandle: BOOL::from(false),
-		},
-		_descriptor: LocalMem(HANDLE(security_descriptor.0)),
-	})
+/// Builds the pipe SDDL: read/write for `logon_sid` only, medium integrity label.
+pub(crate) fn pipe_sddl(logon_sid: &str) -> String {
+	format!("D:(A;;GRGW;;;{logon_sid})S:(ML;;NRNW;;;ME)")
 }
 
+/// Returns the logon session SID of the process token as a string.
 #[instrument]
-pub fn get_logon_sid() -> Result<String> {
+pub(crate) fn logon_sid() -> Result<String> {
 	unsafe {
 		let mut token: HANDLE = HANDLE::default();
 		trace!("Opening process token");
@@ -120,7 +129,7 @@ mod tests {
 	fn test_security_attributes_from_sddl_valid() {
 		// Test with a basic valid SDDL string
 		let sddl = "D:(A;;GA;;;WD)"; // Allow generic all to World
-		let result = security_attributes_from_sddl(sddl);
+		let result = SecurityAttributes::from_sddl(sddl);
 
 		assert!(result.is_ok());
 		let attrs = result.unwrap();
@@ -133,7 +142,7 @@ mod tests {
 	fn test_security_attributes_from_sddl_invalid() {
 		// Test with an invalid SDDL string
 		let sddl = "INVALID_SDDL_STRING";
-		let result = security_attributes_from_sddl(sddl);
+		let result = SecurityAttributes::from_sddl(sddl);
 
 		// Should fail to convert invalid SDDL
 		assert!(result.is_err());
@@ -144,7 +153,7 @@ mod tests {
 		// Test with SDDL containing a specific SID format
 		let sid = "S-1-5-21-0-0-0-500"; // Administrator SID format
 		let sddl = format!("D:(A;;GA;;;{})", sid);
-		let result = security_attributes_from_sddl(&sddl);
+		let result = SecurityAttributes::from_sddl(&sddl);
 
 		assert!(result.is_ok());
 		let attrs = result.unwrap();
@@ -154,7 +163,7 @@ mod tests {
 	#[test]
 	fn test_security_attributes_from_sddl_with_dacl_and_sacl() {
 		let sddl = "D:(A;;GRGW;;;S-1-5-5-0-12345)S:(ML;;NRNW;;;ME)";
-		let result = security_attributes_from_sddl(sddl);
+		let result = SecurityAttributes::from_sddl(sddl);
 
 		assert!(result.is_ok());
 		let attrs = result.unwrap();
@@ -163,8 +172,21 @@ mod tests {
 
 	#[test]
 	fn test_get_logon_sid_returns_string() {
-		let sid = get_logon_sid().expect("logon SID");
+		let sid = logon_sid().expect("logon SID");
 		assert!(sid.starts_with("S-1-5-5-"), "not a logon session SID: {sid}");
 		assert_eq!(sid.split('-').count(), 6, "not a logon session SID: {sid}");
+	}
+
+	#[test]
+	fn test_build_pipe_sddl_grants_read_write_only() {
+		let sddl = pipe_sddl("S-1-5-5-0-12345");
+		assert!(sddl.contains("(A;;GRGW;;;S-1-5-5-0-12345)"));
+		assert!(!sddl.contains("GA"));
+	}
+
+	#[test]
+	fn test_build_pipe_sddl_has_medium_integrity_label() {
+		let sddl = pipe_sddl("S-1-5-5-0-12345");
+		assert!(sddl.contains("S:(ML;;NRNW;;;ME)"));
 	}
 }

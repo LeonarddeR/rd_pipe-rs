@@ -1,0 +1,39 @@
+--out crates/rd_pipe_ffi/src/bindings.rs
+
+--implement
+    Windows.Win32.IClassFactory
+    Windows.Win32.IWTSPlugin
+    Windows.Win32.IWTSListenerCallback
+    Windows.Win32.IWTSVirtualChannelCallback
+
+--filter
+    IClassFactory
+    IWTSPlugin
+    IWTSListener
+    IWTSListenerCallback
+    IWTSVirtualChannel
+    IWTSVirtualChannelCallback
+    IWTSVirtualChannelManager
+
+    CLASS_E_NOAGGREGATION
+    CLASS_E_CLASSNOTAVAILABLE
+    E_INVALIDARG
+    E_NOINTERFACE
+    E_POINTER
+    E_UNEXPECTED
+    S_OK
+
+    HMODULE
+    CO_MTA_USAGE_COOKIE
+
+    DLL_PROCESS_ATTACH
+    DLL_PROCESS_DETACH
+    UNICODE_STRING_MAX_CHARS
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT
+
+    DisableThreadLibraryCalls
+    GetModuleFileNameW
+    GetModuleHandleExW
+    CoIncrementMTAUsage
+    CoDecrementMTAUsage
