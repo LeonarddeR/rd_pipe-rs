@@ -22,8 +22,14 @@ use crate::bindings::Windows::Win32::{
 };
 
 /// Creates an unnamed manual-reset event; it stays signalled until reset.
+#[expect(
+	clippy::map_err_ignore,
+	reason = "a null-handle error carries no detail; GetLastError holds the cause"
+)]
 pub fn create_event() -> Result<OwnedHandle> {
+	// SAFETY: all pointer arguments are `None`.
 	let handle = unsafe { CreateEventW(None, true, false, None) };
+	// SAFETY: `handle` was just returned by `CreateEventW` and has no other owner.
 	OwnedHandle::try_from(unsafe { HandleOrNull::from_raw_handle(handle.0) })
 		.map_err(|_| Error::from_thread())
 }
@@ -41,6 +47,7 @@ impl Shutdown {
 	}
 
 	pub fn signal(&self) {
+		// SAFETY: `self.event` is an open event handle.
 		if let Err(e) = unsafe { SetEvent(HANDLE(self.event.as_raw_handle())) }.ok() {
 			event!(
 				name: "shutdown.signal.failure", Level::ERROR,
@@ -56,7 +63,8 @@ impl Shutdown {
 
 	/// Waits up to `ms` for the shutdown event; true if it fired.
 	pub fn wait(&self, ms: u32) -> bool {
-		match unsafe { WaitForSingleObject(HANDLE(self.event.as_raw_handle()), ms) } as i32 {
+		// SAFETY: `self.event` is an open event handle.
+		match unsafe { WaitForSingleObject(HANDLE(self.event.as_raw_handle()), ms) }.cast_signed() {
 			WAIT_OBJECT_0 => true,
 			WAIT_TIMEOUT => false,
 			_ => {
@@ -98,28 +106,34 @@ pub unsafe fn wait_overlapped(
 	shutdown: &Shutdown,
 ) -> Result<OverlappedWait> {
 	let handles = [overlapped.hEvent, HANDLE(shutdown.event.as_raw_handle())];
+	// SAFETY: both handles are open events: the operation's event and the shutdown event.
 	let status = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-	match status as i32 {
+	match status.cast_signed() {
 		WAIT_OBJECT_0 => {
 			let mut bytes = 0u32;
-			unsafe { GetOverlappedResult(handle, overlapped, &mut bytes, false) }.ok()?;
+			// SAFETY: the wait saw the operation that `overlapped` describes on `handle` complete.
+			unsafe { GetOverlappedResult(handle, overlapped, &raw mut bytes, false) }.ok()?;
 			Ok(OverlappedWait::Completed(bytes))
 		}
 		n if n == WAIT_OBJECT_0 + 1 => {
+			// SAFETY: `overlapped` describes a pending operation on `handle`; the blocking
+			// `GetOverlappedResult` reaps it before this function returns.
 			unsafe {
 				let _ = CancelIoEx(handle, Some(overlapped));
 				let mut bytes = 0u32;
-				let _ = GetOverlappedResult(handle, overlapped, &mut bytes, true);
+				let _ = GetOverlappedResult(handle, overlapped, &raw mut bytes, true);
 			}
 			Ok(OverlappedWait::Shutdown)
 		}
 		_ => {
 			// Must run before CancelIoEx/GetOverlappedResult clobber the thread error.
 			let e = Error::from_thread();
+			// SAFETY: `overlapped` describes a pending operation on `handle`; the blocking
+			// `GetOverlappedResult` reaps it before this function returns.
 			unsafe {
 				let _ = CancelIoEx(handle, Some(overlapped));
 				let mut bytes = 0u32;
-				let _ = GetOverlappedResult(handle, overlapped, &mut bytes, true);
+				let _ = GetOverlappedResult(handle, overlapped, &raw mut bytes, true);
 			}
 			Err(e)
 		}
@@ -149,6 +163,8 @@ where
 		Err(e) if e.code() == WIN32_ERROR(ERROR_IO_PENDING as u32).into() => {}
 		Err(e) => return Err(e),
 	}
+	// SAFETY: `start` issued the operation on `handle` with `ov`, whose `hEvent` is the
+	// manual-reset `op_event`; the I/O buffer is borrowed from outside `start`.
 	unsafe { wait_overlapped(raw, &mut ov, shutdown) }
 }
 
@@ -162,6 +178,7 @@ pub(crate) mod test_util {
 	use windows_core::{Error, HSTRING};
 
 	pub(crate) fn make_server(addr: &str) -> OwnedHandle {
+		// SAFETY: the name stays valid for the duration of the call; no security attributes.
 		let handle = unsafe {
 			CreateNamedPipeW(
 				&HSTRING::from(addr),
@@ -174,6 +191,7 @@ pub(crate) mod test_util {
 				None,
 			)
 		};
+		// SAFETY: `handle` was just returned by `CreateNamedPipeW` and has no other owner.
 		OwnedHandle::try_from(unsafe { HandleOrInvalid::from_raw_handle(handle.0) })
 			.unwrap_or_else(|_| panic!("CreateNamedPipeW failed: {:?}", Error::from_thread()))
 	}
@@ -196,6 +214,7 @@ mod tests {
 	fn connect_server(server: &OwnedHandle, shutdown: &Shutdown) {
 		let event = create_event().expect("event");
 		let res = run_overlapped(server, shutdown, &event, |h, ov| {
+			// SAFETY: `h` is the open pipe instance; `ov` stays valid until `run_overlapped` returns.
 			match unsafe { ConnectNamedPipe(h, Some(ov)) }.ok() {
 				Ok(()) => Ok(0),
 				Err(e) if e.code() == WIN32_ERROR(ERROR_PIPE_CONNECTED as u32).into() => Ok(0),
@@ -211,13 +230,14 @@ mod tests {
 	/// Issues an overlapped read; a synchronous completion still signals the
 	/// event, so the caller awaits both non-error outcomes identically.
 	fn start_read(server: &OwnedHandle, ov: &mut OVERLAPPED, buf: &mut [u8]) {
+		// SAFETY: `buf` and `ov` outlive the read: every caller waits for it with `wait_overlapped`.
 		let started = unsafe {
 			ReadFile(
 				HANDLE(server.as_raw_handle()),
 				Some(buf.as_mut_ptr().cast()),
-				buf.len() as u32,
+				u32::try_from(buf.len()).unwrap(),
 				None,
-				Some(ov as *mut _),
+				Some(std::ptr::from_mut(ov)),
 			)
 		};
 		match started.ok() {
@@ -241,6 +261,8 @@ mod tests {
 		let mut ov = OVERLAPPED { hEvent: HANDLE(event.as_raw_handle()), ..Default::default() };
 		let mut buf = [0u8; 16];
 		start_read(&server, &mut ov, &mut buf);
+		// SAFETY: `ov` describes the read just started on `server` with a manual-reset event;
+		// `buf` lives until the wait returns.
 		match unsafe { wait_overlapped(HANDLE(server.as_raw_handle()), &mut ov, &shutdown) } {
 			Ok(OverlappedWait::Completed(n)) => {
 				assert_eq!(&buf[..n as usize], b"ping");
@@ -268,6 +290,8 @@ mod tests {
 				std::thread::sleep(std::time::Duration::from_millis(50));
 				shutdown.signal();
 			});
+			// SAFETY: `ov` describes the read just started on `server` with a manual-reset event;
+			// `buf` lives until the wait returns.
 			match unsafe { wait_overlapped(HANDLE(server.as_raw_handle()), &mut ov, &shutdown) } {
 				Ok(OverlappedWait::Shutdown) => {}
 				other => panic!("expected Shutdown, got {other:?}"),

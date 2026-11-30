@@ -33,7 +33,9 @@ use crate::bindings::Windows::Win32::{
 use crate::overlapped::{OverlappedWait, Shutdown, create_event, run_overlapped};
 use crate::security::{SecurityAttributes, logon_sid, pipe_sddl};
 
+/// Path prefix of every pipe name; [`pipe_name`] appends the channel name and an id.
 const PIPE_NAME_PREFIX: &str = r"\\.\pipe\RDPipe";
+/// Size of the pipe's in and out buffers and of one read from the pipe client, in bytes.
 const PIPE_BUFFER_SIZE: u32 = 64 * 1024;
 /// Queued channel→pipe backlog (bytes) at which the client is considered
 /// stalled. Checked before admission, so a single chunk of any size still
@@ -47,8 +49,12 @@ const WRITE_QUEUE_MAX_CHUNKS: usize = 65536;
 /// client before the in-flight write is cancelled.
 const DRAIN_TIMEOUT_MS: u32 = 2000;
 
+/// Byte written to the channel when a pipe client connects (ASCII XON).
 const MSG_XON: u8 = 0x11;
+/// Byte written to the channel when a pipe client disconnects (ASCII XOFF).
 const MSG_XOFF: u8 = 0x13;
+/// Delay before the pump retries a failed client connect, in milliseconds.
+const CONNECT_RETRY_MS: u32 = 100;
 
 /// Returns the named-pipe path for a channel; `id` tells channels with the same name apart.
 #[must_use]
@@ -124,7 +130,7 @@ pub(crate) enum PipeIo {
 /// genuine IO error.
 fn is_disconnect(e: &windows_core::Error) -> bool {
 	matches!(
-		WIN32_ERROR::from_error(e).map(|code| code.0 as i32),
+		WIN32_ERROR::from_error(e).map(|code| code.0.cast_signed()),
 		Some(
 			ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA | ERROR_OPERATION_ABORTED
 		)
@@ -154,6 +160,8 @@ where
 /// synchronous completion.
 fn connect_pipe(handle: &OwnedHandle, shutdown: &Shutdown, op_event: &OwnedHandle) -> PipeIo {
 	run_pipe_op(handle, shutdown, op_event, |h, ov| {
+		// SAFETY: `h` is the open pipe instance; `ov` stays valid until `run_overlapped` has
+		// completed or cancelled the connect.
 		match unsafe { ConnectNamedPipe(h, Some(ov)) }.ok() {
 			Ok(()) => Ok(0),
 			Err(e) if e.code() == WIN32_ERROR(ERROR_PIPE_CONNECTED as u32).into() => {
@@ -171,10 +179,18 @@ fn read_pipe(
 	op_event: &OwnedHandle,
 	buf: &mut [u8],
 ) -> PipeIo {
+	// SAFETY: `h` is the open pipe instance; `buf` and `ov` stay valid until
+	// `run_overlapped` has completed or cancelled the read.
 	run_pipe_op(handle, shutdown, op_event, |h, ov| unsafe {
 		let mut n = 0u32;
-		ReadFile(h, Some(buf.as_mut_ptr().cast()), buf.len() as u32, Some(&mut n), Some(ov))
-			.ok()?;
+		ReadFile(
+			h,
+			Some(buf.as_mut_ptr().cast()),
+			u32::try_from(buf.len()).unwrap_or(u32::MAX),
+			Some(&raw mut n),
+			Some(ov),
+		)
+		.ok()?;
 		Ok(n)
 	})
 }
@@ -185,9 +201,18 @@ fn write_pipe(
 	op_event: &OwnedHandle,
 	data: &[u8],
 ) -> PipeIo {
+	// SAFETY: `h` is the open pipe instance; `data` and `ov` stay valid until
+	// `run_overlapped` has completed or cancelled the write.
 	run_pipe_op(handle, shutdown, op_event, |h, ov| unsafe {
 		let mut n = 0u32;
-		WriteFile(h, Some(data.as_ptr().cast()), data.len() as u32, Some(&mut n), Some(ov)).ok()?;
+		WriteFile(
+			h,
+			Some(data.as_ptr().cast()),
+			u32::try_from(data.len()).unwrap_or(u32::MAX),
+			Some(&raw mut n),
+			Some(ov),
+		)
+		.ok()?;
 		Ok(n)
 	})
 }
@@ -195,6 +220,7 @@ fn write_pipe(
 /// Best-effort disconnect of the pipe instance; also the way a pending
 /// overlapped op on the same handle is kicked awake from another thread.
 fn disconnect_pipe(handle: &OwnedHandle, context: &str) {
+	// SAFETY: `handle` is an open pipe instance.
 	if let Err(e) = unsafe { DisconnectNamedPipe(HANDLE(handle.as_raw_handle())) }.ok() {
 		event!(
 			name: "pipe.disconnect.failure", Level::TRACE,
@@ -337,8 +363,8 @@ impl Bridge {
 		let (ready_tx, ready_rx) = mpsc::channel();
 
 		{
-			let writer_slot = writer_slot.clone();
-			let shutdown = shutdown.clone();
+			let writer_slot = Arc::clone(&writer_slot);
+			let shutdown = Arc::clone(&shutdown);
 			thread::Builder::new()
 				.name(format!("rd_pipe pump {addr}"))
 				.spawn(move || run_pipe_pump(pipe, writer_slot, connect, shutdown, addr, ready_tx))
@@ -349,9 +375,9 @@ impl Bridge {
 						"spawning pipe pump thread failed: {{error.message}}"
 					);
 				})
-				.map_err(Error::spawn)?;
-		}
-		ready_rx.recv().map_err(|_| {
+				.map_err(Error::spawn)?
+		};
+		ready_rx.recv().map_err(|_closed| {
 			Error::spawn(io::Error::other("pump thread exited before it was ready"))
 		})??;
 
@@ -410,17 +436,16 @@ impl Bridge {
 		// Increments must precede the send: the writer decrements after recv.
 		queue.queued_bytes.fetch_add(chunk.len(), Ordering::Relaxed);
 		queue.queued_chunks.fetch_add(1, Ordering::Relaxed);
-		match queue.sender.send(chunk) {
-			Ok(()) => Ok(()),
-			Err(_) => {
-				event!(
-					name: "bridge.send.writer_gone", Level::DEBUG,
-					pipe.name = %self.name,
-					"pipe writer for {{pipe.name}} gone while queueing data"
-				);
-				writer_lock.take();
-				Err(Error::not_connected())
-			}
+		if let Ok(()) = queue.sender.send(chunk) {
+			Ok(())
+		} else {
+			event!(
+				name: "bridge.send.writer_gone", Level::DEBUG,
+				pipe.name = %self.name,
+				"pipe writer for {{pipe.name}} gone while queueing data"
+			);
+			writer_lock.take();
+			Err(Error::not_connected())
 		}
 	}
 
@@ -445,8 +470,13 @@ impl Drop for Bridge {
 
 /// Creates the single named-pipe instance for a channel; the handle stays
 /// open for the channel's lifetime.
+#[expect(
+	clippy::map_err_ignore,
+	reason = "an invalid-handle error carries no detail; GetLastError holds the cause"
+)]
 fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 	event!(name: "pipe.create.start", Level::TRACE, "creating pipe instance");
+	// SAFETY: the name and `attributes` stay valid for the duration of the call.
 	let handle = unsafe {
 		let attributes = SecurityAttributes::from_sddl(sddl).inspect_err(|e| {
 			event!(
@@ -463,9 +493,10 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 			PIPE_BUFFER_SIZE,
 			PIPE_BUFFER_SIZE,
 			0,
-			Some(&*attributes),
+			Some(&raw const *attributes),
 		)
 	};
+	// SAFETY: `handle` was just returned by `CreateNamedPipeW` and has no other owner.
 	OwnedHandle::try_from(unsafe { HandleOrInvalid::from_raw_handle(handle.0) }).map_err(|_| {
 		let e = windows_core::Error::from_thread();
 		event!(
@@ -485,6 +516,11 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 /// the instance closes, and a still-connected client observes a graceful
 /// end-of-pipe rather than a forced disconnect.
 #[instrument(skip_all, fields(pipe.name = %addr))]
+#[expect(clippy::too_many_lines, reason = "one accept, serve and teardown loop")]
+#[expect(
+	clippy::needless_pass_by_value,
+	reason = "thread entry point; owns its arguments until the thread exits"
+)]
 fn run_pipe_pump<W, F>(
 	pipe: Arc<Pipe>,
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
@@ -534,7 +570,7 @@ fn run_pipe_pump<W, F>(
 					"accepting pipe client failed: {{error.message}}"
 				);
 				pipe.disconnect("connect retry");
-				if shutdown.wait(100) {
+				if shutdown.wait(CONNECT_RETRY_MS) {
 					event!(name: "pump.accept.retry_shutdown", Level::TRACE, "shutdown during accept retry delay");
 					break;
 				}
@@ -559,22 +595,21 @@ fn run_pipe_pump<W, F>(
 		let (sender, receiver) = mpsc::channel();
 		let queued_bytes = Arc::new(AtomicUsize::new(0));
 		let queued_chunks = Arc::new(AtomicUsize::new(0));
-		{
-			let mut slot = writer_slot.lock();
-			if shutdown.is_signalled() {
-				event!(name: "pump.writer_register.shutdown", Level::TRACE, "shutdown before writer registration");
-				break;
-			}
-			*slot = Some(WriterQueue {
-				sender,
-				queued_bytes: queued_bytes.clone(),
-				queued_chunks: queued_chunks.clone(),
-			});
+		let mut slot = writer_slot.lock();
+		if shutdown.is_signalled() {
+			event!(name: "pump.writer_register.shutdown", Level::TRACE, "shutdown before writer registration");
+			break;
 		}
+		*slot = Some(WriterQueue {
+			sender,
+			queued_bytes: Arc::clone(&queued_bytes),
+			queued_chunks: Arc::clone(&queued_chunks),
+		});
+		drop(slot);
 		let writer_thread = {
-			let writer_pipe = pipe.clone();
-			let kill = writer_kill.clone();
-			let done = writer_done.clone();
+			let writer_pipe = Arc::clone(&pipe);
+			let kill = Arc::clone(&writer_kill);
+			let done = Arc::clone(&writer_done);
 			let span = tracing::Span::current();
 			match thread::Builder::new().name(format!("rd_pipe writer {addr}")).spawn(move || {
 				span.in_scope(|| {
@@ -685,6 +720,10 @@ impl Drop for SignalOnDrop {
 /// Drains queued channel data into the pipe until the sender is dropped or
 /// a write fails; `kill` cancels an in-flight write, `done` is signalled on
 /// every exit.
+#[expect(
+	clippy::needless_pass_by_value,
+	reason = "thread entry point; owns its arguments until the thread exits"
+)]
 fn run_pipe_writer(
 	pipe: Arc<Pipe>,
 	receiver: Receiver<Vec<u8>>,

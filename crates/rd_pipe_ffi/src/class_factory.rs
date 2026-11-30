@@ -12,7 +12,14 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use core::{ffi::c_void, fmt, mem::transmute, ptr::null_mut};
+#![expect(
+	clippy::as_pointer_underscore,
+	clippy::inline_always,
+	clippy::ref_as_ptr,
+	reason = "triggered by windows-core's #[implement] expansions"
+)]
+
+use core::{ffi::c_void, fmt, ptr::null_mut};
 use tracing::{Level, event, instrument};
 use windows_core::{BOOL, Error, GUID, IUnknown, Interface as _, Result, implement};
 
@@ -33,43 +40,44 @@ impl fmt::Debug for ClassFactory_Impl {
 }
 
 impl IClassFactory_Impl for ClassFactory_Impl {
-	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	#[instrument(skip(outer))]
+	#[instrument(skip(punkouter))]
 	fn CreateInstance(
 		&self,
-		outer: windows_core::Ref<'_, IUnknown>,
-		iid: *const GUID,
-		object: *mut *mut c_void,
+		punkouter: windows_core::Ref<'_, IUnknown>,
+		riid: *const GUID,
+		ppvobject: *mut *mut c_void,
 	) -> Result<()> {
-		if object.is_null() {
+		if ppvobject.is_null() {
 			return Err(Error::from(E_POINTER));
 		}
-		let robject = unsafe { &mut *object };
+		// SAFETY: `ppvobject` is non-null and writable, per the `CreateInstance` contract.
+		let robject = unsafe { &mut *ppvobject };
 		*robject = null_mut();
-		if iid.is_null() {
+		if riid.is_null() {
 			return Err(Error::from(E_POINTER));
 		}
-		let riid = unsafe { *iid };
+		// SAFETY: `riid` is non-null and readable, per the `CreateInstance` contract.
+		let iid = unsafe { *riid };
 		event!(
 			name: "class_factory.create.requested",
 			Level::TRACE,
-			com.iid = ?riid,
+			com.iid = ?iid,
 			"object with interface {{com.iid}} requested"
 		);
-		if outer.is_some() {
+		if punkouter.is_some() {
 			return Err(Error::from(CLASS_E_NOAGGREGATION));
 		}
 		event!(name: "class_factory.create.start", Level::DEBUG, "creating plugin instance");
-		match riid {
+		match iid {
 			IUnknown::IID => {
 				event!(name: "class_factory.create.iunknown", Level::TRACE, "IUnknown requested");
 				let plugin: IUnknown = Plugin::new().into();
-				*robject = unsafe { transmute::<IUnknown, *mut c_void>(plugin) };
+				*robject = plugin.into_raw();
 			}
 			IWTSPlugin::IID => {
 				event!(name: "class_factory.create.iwtsplugin", Level::TRACE, "IWTSPlugin requested");
 				let plugin: IWTSPlugin = Plugin::new().into();
-				*robject = unsafe { transmute::<IWTSPlugin, *mut c_void>(plugin) };
+				*robject = plugin.into_raw();
 			}
 			_ => return Err(Error::from(E_NOINTERFACE)),
 		}
@@ -92,7 +100,7 @@ mod tests {
 		let factory_impl = factory.into_outer();
 
 		// Test both lock and unlock
-		assert!(factory_impl.LockServer(true.into()).is_ok());
-		assert!(factory_impl.LockServer(false.into()).is_ok());
+		factory_impl.LockServer(true.into()).expect("lock");
+		factory_impl.LockServer(false.into()).expect("unlock");
 	}
 }

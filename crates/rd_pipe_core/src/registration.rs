@@ -34,17 +34,27 @@ use windows_registry::{Key, Transaction};
 
 use crate::{CLSID, Error};
 
+/// Name the plugin registers under: COM class name, add-in key and Citrix module.
 const RD_PIPE_PLUGIN_NAME: &str = "RdPipe";
+/// Key that holds COM class registrations.
 const COM_CLS_FOLDER: &str = r"SOFTWARE\Classes\CLSID";
+/// `REG_MULTI_SZ` value of the class key that lists the channel names.
 pub(crate) const COM_CLS_CHANNEL_NAMES_VALUE_NAME: &str = "ChannelNames";
+/// Subkey of the class key that names the in-process server DLL.
 const COM_IMPROC_SERVER_FOLDER_NAME: &str = "InprocServer32";
+/// Key that holds the Remote Desktop client's add-ins.
 const TS_ADD_INS_FOLDER: &str = r"Software\Microsoft\Terminal Server Client\Default\AddIns";
+/// Subkey of the add-ins key for this plugin.
 const TS_ADD_IN_RD_PIPE_FOLDER_NAME: &str = RD_PIPE_PLUGIN_NAME;
+/// Add-in value that holds the plugin's class identifier.
 const TS_ADD_IN_NAME_VALUE_NAME: &str = "Name";
+/// Add-in value that enables the add-in.
 const TS_ADD_IN_VIEW_ENABLED_VALUE_NAME: &str = "View Enabled";
+/// Key that holds the Citrix client's modules.
 #[cfg(target_arch = "x86")]
 const CTX_MODULES_FOLDER: &str =
 	r"SOFTWARE\Citrix\ICA Client\Engine\Configuration\Advanced\Modules";
+/// `DVCAdapter` value that lists the Citrix DVC plugins, comma-separated.
 #[cfg(target_arch = "x86")]
 const CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME: &str = "DvcPlugins";
 
@@ -58,6 +68,7 @@ const CMD_CITRIX: char = 'x';
 const CMD_LOCAL_MACHINE: char = 'm';
 
 /// Registrations selected by the flag string passed to `DllInstall`.
+#[expect(clippy::struct_excessive_bools, reason = "one field per flag letter")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Flags {
 	/// `c`: the COM in-process server.
@@ -181,7 +192,7 @@ pub fn add_msts(parent_key: &Key) -> Result<(), Error> {
 	);
 	event!(name: "registration.transaction.create", Level::TRACE, "creating registry transaction");
 	let t = Transaction::new()?;
-	let key_path = format!(r"{}\{}", TS_ADD_INS_FOLDER, TS_ADD_IN_RD_PIPE_FOLDER_NAME);
+	let key_path = format!(r"{TS_ADD_INS_FOLDER}\{TS_ADD_IN_RD_PIPE_FOLDER_NAME}");
 	trace_create_key(&key_path);
 	let key = parent_key.options().write().create().transaction(&t).open(&key_path)?;
 	trace_set_value(TS_ADD_IN_NAME_VALUE_NAME);
@@ -229,7 +240,7 @@ pub fn add_citrix(parent_key: &Key) -> Result<(), Error> {
 	let t = Transaction::new()?;
 	trace_open_key(&CTX_MODULES_FOLDER);
 	let modules_key = parent_key.options().read().transaction(&t).open(CTX_MODULES_FOLDER)?;
-	let key_name = format!("DVCPlugin_{}", RD_PIPE_PLUGIN_NAME);
+	let key_name = format!("DVCPlugin_{RD_PIPE_PLUGIN_NAME}");
 	trace_create_key(&key_name);
 	let key = modules_key.options().read().write().create().transaction(&t).open(key_name)?;
 	trace_set_value("DvcNames");
@@ -297,7 +308,7 @@ pub fn remove_citrix(parent_key: &Key) -> Result<(), Error> {
 		trace_set_value(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME);
 		key.set_string(CTX_MODULE_DVC_ADAPTER_PLUGINS_VALUE_NAME, plugins_list.join(","))?;
 	}
-	let key_name = format!("DVCPlugin_{}", RD_PIPE_PLUGIN_NAME);
+	let key_name = format!("DVCPlugin_{RD_PIPE_PLUGIN_NAME}");
 	trace_remove_tree(&key_name);
 	modules_key.remove_tree(key_name)?;
 	event!(name: "registration.transaction.commit", Level::TRACE, "committing registry transaction");

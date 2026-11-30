@@ -30,3 +30,6 @@ required-features = ["test-util"]
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true, features = ["fmt"] }
+
+[lints]
+workspace = true

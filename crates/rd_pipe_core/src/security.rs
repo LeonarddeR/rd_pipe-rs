@@ -20,8 +20,8 @@ use windows_core::{BOOL, HSTRING, PWSTR, Result, WIN32_ERROR};
 use crate::bindings::Windows::Win32::{
 	ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ERROR_NOT_FOUND,
 	GetCurrentProcess, GetTokenInformation, HANDLE, HLOCAL, LocalFree, OpenProcessToken,
-	PSECURITY_DESCRIPTOR, SDDL_REVISION_1, SE_GROUP_LOGON_ID, SECURITY_ATTRIBUTES, TOKEN_GROUPS,
-	TOKEN_QUERY, TokenGroups,
+	PSECURITY_DESCRIPTOR, SDDL_REVISION_1, SE_GROUP_LOGON_ID, SECURITY_ATTRIBUTES,
+	SID_AND_ATTRIBUTES, TOKEN_GROUPS, TOKEN_QUERY, TokenGroups,
 };
 
 /// Memory allocated by Win32 on the local heap; freed with `LocalFree` on drop.
@@ -29,11 +29,16 @@ struct LocalMem(HLOCAL);
 
 impl Drop for LocalMem {
 	fn drop(&mut self) {
+		// SAFETY: `self.0` was allocated by Win32 on the local heap and is freed only here.
 		unsafe {
 			LocalFree(self.0);
 		}
 	}
 }
+
+/// Size of `SECURITY_ATTRIBUTES` in bytes, for its `nLength` member.
+#[expect(clippy::cast_possible_truncation, reason = "the struct is a few dozen bytes")]
+const SECURITY_ATTRIBUTES_SIZE: u32 = size_of::<SECURITY_ATTRIBUTES>() as u32;
 
 /// `SECURITY_ATTRIBUTES` whose security descriptor is freed when the value drops.
 pub(crate) struct SecurityAttributes {
@@ -47,18 +52,19 @@ impl SecurityAttributes {
 	pub(crate) fn from_sddl(sddl: &str) -> Result<Self> {
 		event!(name: "security.sddl.convert", Level::TRACE, "converting SDDL to security descriptor");
 		let mut security_descriptor: PSECURITY_DESCRIPTOR = PSECURITY_DESCRIPTOR::default();
+		// SAFETY: the SDDL string and the out pointer are valid for the duration of the call.
 		unsafe {
 			ConvertStringSecurityDescriptorToSecurityDescriptorW(
 				&HSTRING::from(sddl),
 				SDDL_REVISION_1 as u32,
-				&mut security_descriptor,
+				&raw mut security_descriptor,
 				None,
 			)
 		}
 		.ok()?;
 		Ok(Self {
 			attributes: SECURITY_ATTRIBUTES {
-				nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+				nLength: SECURITY_ATTRIBUTES_SIZE,
 				lpSecurityDescriptor: security_descriptor.0,
 				bInheritHandle: BOOL::from(false),
 			},
@@ -83,16 +89,19 @@ pub(crate) fn pipe_sddl(logon_sid: &str) -> String {
 /// Returns the logon session SID of the process token as a string.
 #[instrument]
 pub(crate) fn logon_sid() -> Result<String> {
+	// SAFETY: `token` owns the handle from `OpenProcessToken`. `buffer` is u64-aligned and
+	// holds the `TOKEN_GROUPS` header and the `GroupCount` entries that `GetTokenInformation`
+	// wrote. The SID string stays valid until `_sid_mem` frees it, after it is copied.
 	unsafe {
 		let mut token: HANDLE = HANDLE::default();
 		event!(name: "security.token.open", Level::TRACE, "opening process token");
-		OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY as u32, &mut token).ok()?;
+		OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY as u32, &raw mut token).ok()?;
 		let token = OwnedHandle::from_raw_handle(token.0);
 		let token = HANDLE(token.as_raw_handle());
 
 		let mut len: u32 = 0;
 		event!(name: "security.token_groups.size", Level::TRACE, "getting token group information size");
-		let _ = GetTokenInformation(token, TokenGroups, None, 0, &mut len);
+		let _ = GetTokenInformation(token, TokenGroups, None, 0, &raw mut len);
 
 		// u64-backed buffer keeps the TOKEN_GROUPS cast below properly aligned
 		let mut buffer = vec![0u64; (len as usize).div_ceil(size_of::<u64>())];
@@ -101,15 +110,24 @@ pub(crate) fn logon_sid() -> Result<String> {
 			security.token_groups.bytes = len,
 			"reading {{security.token_groups.bytes}} bytes of token group information"
 		);
-		GetTokenInformation(token, TokenGroups, Some(buffer.as_mut_ptr() as *mut _), len, &mut len)
-			.ok()?;
+		GetTokenInformation(
+			token,
+			TokenGroups,
+			Some(buffer.as_mut_ptr().cast()),
+			len,
+			&raw mut len,
+		)
+		.ok()?;
 
-		let groups = &*(buffer.as_ptr() as *const TOKEN_GROUPS);
-		let group_slice =
-			std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize);
+		let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
+		let group_count = (*groups).GroupCount;
+		let group_slice = std::slice::from_raw_parts(
+			(&raw const (*groups).Groups).cast::<SID_AND_ATTRIBUTES>(),
+			group_count as usize,
+		);
 		event!(
 			name: "security.token_groups.count", Level::DEBUG,
-			security.token_groups.count = groups.GroupCount,
+			security.token_groups.count = group_count,
 			"token has {{security.token_groups.count}} groups"
 		);
 
@@ -117,7 +135,7 @@ pub(crate) fn logon_sid() -> Result<String> {
 			if group.Attributes & SE_GROUP_LOGON_ID != 0 {
 				event!(name: "security.logon_sid.found", Level::DEBUG, "found logon SID");
 				let mut sid_str: PWSTR = PWSTR::default();
-				ConvertSidToStringSidW(group.Sid, &mut sid_str).ok()?;
+				ConvertSidToStringSidW(group.Sid, &raw mut sid_str).ok()?;
 				let _sid_mem = LocalMem(HANDLE(sid_str.0.cast()));
 				return Ok(sid_str.to_string()?);
 			}
@@ -154,7 +172,10 @@ mod tests {
 
 		assert!(result.is_ok());
 		let attrs = result.unwrap();
-		assert_eq!(attrs.nLength, std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32);
+		assert_eq!(
+			attrs.nLength,
+			u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap()
+		);
 		assert!(!attrs.lpSecurityDescriptor.is_null());
 		assert!(!attrs.bInheritHandle.as_bool());
 	}
@@ -173,7 +194,7 @@ mod tests {
 	fn test_security_attributes_from_sddl_with_sid() {
 		// Test with SDDL containing a specific SID format
 		let sid = "S-1-5-21-0-0-0-500"; // Administrator SID format
-		let sddl = format!("D:(A;;GA;;;{})", sid);
+		let sddl = format!("D:(A;;GA;;;{sid})");
 		let result = SecurityAttributes::from_sddl(&sddl);
 
 		assert!(result.is_ok());

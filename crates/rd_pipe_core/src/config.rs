@@ -28,6 +28,7 @@ use windows_registry::Key;
 use crate::Error;
 use crate::registration::{COM_CLS_CHANNEL_NAMES_VALUE_NAME, clsid_key};
 
+/// `REG_DWORD` value of the class key that holds the log level.
 const LOG_LEVEL_VALUE_NAME: &str = "LogLevel";
 
 /// Returns the channel names configured below `keys`, merged, without empty names.

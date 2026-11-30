@@ -12,6 +12,13 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+#![expect(
+	clippy::as_pointer_underscore,
+	clippy::inline_always,
+	clippy::ref_as_ptr,
+	reason = "triggered by windows-core's #[implement] expansions"
+)]
+
 use core::slice;
 use rd_pipe_core::{Bridge, config, pipe_name};
 use std::fmt;
@@ -30,7 +37,7 @@ use crate::bindings::Windows::Win32::{
 };
 
 /// Converts a core error into the COM error for its `HRESULT`.
-fn com_error(error: rd_pipe_core::Error) -> Error {
+fn com_error(error: &rd_pipe_core::Error) -> Error {
 	Error::from_hresult(HRESULT(error.hresult()))
 }
 
@@ -55,8 +62,9 @@ impl Plugin {
 			channel.name = %channel_name,
 			"creating listener for channel {{channel.name}}"
 		);
-		let callback: IWTSListenerCallback = ListenerCallback::new(channel_name.clone()).into();
 		let name = format!("{channel_name}\0");
+		let callback: IWTSListenerCallback = ListenerCallback::new(channel_name).into();
+		// SAFETY: `name` is NUL-terminated and outlives the call.
 		unsafe { channel_mgr.CreateListener(name.as_ptr().cast(), 0, &callback) }
 	}
 }
@@ -73,16 +81,13 @@ impl IWTSPlugin_Impl for Plugin_Impl {
 		&self,
 		pchannelmgr: windows_core::Ref<'_, IWTSVirtualChannelManager>,
 	) -> Result<()> {
-		let channel_mgr = match pchannelmgr.as_ref() {
-			Some(m) => m,
-			None => {
-				event!(
-					name: "plugin.initialize.no_manager",
-					Level::ERROR,
-					"no channel manager given to Initialize"
-				);
-				return Err(Error::from(E_UNEXPECTED));
-			}
+		let Some(channel_mgr) = pchannelmgr.as_ref() else {
+			event!(
+				name: "plugin.initialize.no_manager",
+				Level::ERROR,
+				"no channel manager given to Initialize"
+			);
+			return Err(Error::from(E_UNEXPECTED));
 		};
 		let channels = config::channel_names(&[CURRENT_USER, LOCAL_MACHINE]);
 		if channels.is_empty() {
@@ -135,7 +140,6 @@ impl fmt::Debug for ListenerCallback_Impl {
 }
 
 impl IWTSListenerCallback_Impl for ListenerCallback_Impl {
-	#[allow(clippy::not_unsafe_ptr_arg_deref)]
 	#[instrument(skip(pchannel, ppcallback))]
 	fn OnNewChannelConnection(
 		&self,
@@ -150,13 +154,13 @@ impl IWTSListenerCallback_Impl for ListenerCallback_Impl {
 			channel.name = %self.name,
 			"channel {{channel.name}} opened"
 		);
-		let channel = match pchannel.as_ref() {
-			Some(c) => c,
-			None => return Err(Error::from(E_UNEXPECTED)),
+		let Some(channel) = pchannel.as_ref() else {
+			return Err(Error::from(E_UNEXPECTED));
 		};
 		if pbaccept.is_null() {
 			return Err(Error::from(E_POINTER));
 		}
+		// SAFETY: `pbaccept` is non-null and writable, per the `OnNewChannelConnection` contract.
 		let pbaccept = unsafe { &mut *pbaccept };
 		*pbaccept = BOOL::from(true);
 		event!(name: "listener.callback.create", Level::DEBUG, "creating channel callback");
@@ -178,6 +182,7 @@ struct MtaGuard(CO_MTA_USAGE_COOKIE);
 
 impl MtaGuard {
 	fn new() -> Option<Self> {
+		// SAFETY: the call has no preconditions; windows-core supplies the out cookie.
 		match unsafe { CoIncrementMTAUsage() } {
 			Ok(cookie) => Some(Self(cookie)),
 			Err(e) => {
@@ -195,6 +200,7 @@ impl MtaGuard {
 
 impl Drop for MtaGuard {
 	fn drop(&mut self) {
+		// SAFETY: `self.0` is the cookie of the matching `CoIncrementMTAUsage`, released once.
 		unsafe {
 			let _ = CoDecrementMTAUsage(self.0);
 		}
@@ -218,8 +224,10 @@ impl ChannelWriter {
 
 impl io::Write for ChannelWriter {
 	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-		unsafe { self.channel.Write(buf.len() as u32, buf.as_ptr(), None) }.ok()?;
-		Ok(buf.len())
+		let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+		// SAFETY: `buf` holds at least `len` readable bytes for the duration of the call.
+		unsafe { self.channel.Write(len, buf.as_ptr(), None) }.ok()?;
+		Ok(len as usize)
 	}
 
 	fn flush(&mut self) -> io::Result<()> {
@@ -245,8 +253,8 @@ impl ChannelCallback {
 			pipe.name = %pipe,
 			"creating callback for pipe {{pipe.name}}"
 		);
-		let bridge =
-			Bridge::new(pipe, move || ChannelWriter::new(&channel_agile)).map_err(com_error)?;
+		let bridge = Bridge::new(pipe, move || ChannelWriter::new(&channel_agile))
+			.map_err(|e| com_error(&e))?;
 		Ok(Self { bridge })
 	}
 }
@@ -258,7 +266,6 @@ impl fmt::Debug for ChannelCallback_Impl {
 }
 
 impl IWTSVirtualChannelCallback_Impl for ChannelCallback_Impl {
-	#[allow(clippy::not_unsafe_ptr_arg_deref)]
 	fn OnDataReceived(&self, cbsize: u32, pbuffer: *const u8) -> Result<()> {
 		event!(
 			name: "channel.data.received",
@@ -272,8 +279,10 @@ impl IWTSVirtualChannelCallback_Impl for ChannelCallback_Impl {
 		if pbuffer.is_null() {
 			return Err(Error::from(E_POINTER));
 		}
+		// SAFETY: `pbuffer` is non-null and points to `cbsize` readable bytes for this call,
+		// per the `OnDataReceived` contract.
 		let data = unsafe { slice::from_raw_parts(pbuffer, cbsize as usize) };
-		self.bridge.send(data).map_err(com_error)
+		self.bridge.send(data).map_err(|e| com_error(&e))
 	}
 
 	#[instrument]
