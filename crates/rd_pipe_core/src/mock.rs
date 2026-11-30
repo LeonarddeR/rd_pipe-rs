@@ -223,12 +223,15 @@ impl Pipe {
 		})
 	}
 
+	/// Resets the current connection; a client still waiting to be accepted keeps its state.
 	pub(crate) fn disconnect(&self) {
 		self.inner.update(|state| {
 			state.connected = false;
-			state.client_closed = false;
-			state.to_bridge.clear();
 			state.to_client.clear();
+			if !state.client_waiting {
+				state.client_closed = false;
+				state.to_bridge.clear();
+			}
 		});
 	}
 }
@@ -261,6 +264,38 @@ mod tests {
 			pipe.connect(&shutdown),
 			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_NO_DATA as u32).into()
 		));
+	}
+
+	#[test]
+	fn bridge_disconnect_keeps_a_waiting_client_closed() {
+		let (pipe, ctrl) = super::pipe();
+		let shutdown = Shutdown::new().expect("shutdown event");
+		ctrl.connect();
+		ctrl.disconnect();
+		ctrl.fail_next_connect();
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Failed(_)));
+		pipe.disconnect();
+		assert!(matches!(
+			pipe.connect(&shutdown),
+			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_NO_DATA as u32).into()
+		));
+	}
+
+	#[test]
+	fn bridge_disconnect_keeps_a_waiting_client_input() {
+		let (pipe, ctrl) = super::pipe();
+		let shutdown = Shutdown::new().expect("shutdown event");
+		ctrl.connect();
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
+		ctrl.connect();
+		ctrl.write(b"early");
+		pipe.disconnect();
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
+
+		shutdown.signal();
+		let mut buf = [0u8; 8];
+		assert!(matches!(pipe.read(&shutdown, &mut buf), PipeIo::Done(5)));
+		assert_eq!(&buf[..5], b"early");
 	}
 
 	#[test]
