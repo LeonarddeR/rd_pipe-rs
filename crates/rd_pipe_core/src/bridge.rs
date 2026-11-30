@@ -193,12 +193,13 @@ impl Bridge {
 	/// The instance accepts only the logon session of the current process
 	/// token. `connect` runs once on the pump thread, before the first client
 	/// is accepted, and returns the writer for data that goes to the channel.
+	/// `new` returns once the pump has its writer.
 	///
 	/// # Errors
 	///
 	/// Returns an error if the logon SID cannot be read, the pipe instance
-	/// cannot be created (for example because `pipe` is already in use), or
-	/// the pump thread cannot be spawned.
+	/// cannot be created (for example because `pipe` is already in use), the
+	/// pump thread cannot be spawned or set up, or `connect` fails.
 	#[instrument(skip_all, fields(pipe = pipe.as_ref()))]
 	pub fn new<W, F>(pipe: impl AsRef<str>, connect: F) -> std::result::Result<Self, Error>
 	where
@@ -214,16 +215,22 @@ impl Bridge {
 		let pipe_handle = Arc::downgrade(&handle);
 		let writer_slot = Arc::new(Mutex::new(None));
 		let shutdown = Arc::new(Shutdown::new()?);
+		let (ready_tx, ready_rx) = mpsc::channel();
 
 		{
 			let writer_slot = writer_slot.clone();
 			let shutdown = shutdown.clone();
 			thread::Builder::new()
 				.name(format!("rd_pipe pump {addr}"))
-				.spawn(move || run_pipe_pump(handle, writer_slot, connect, shutdown, addr))
+				.spawn(move || {
+					run_pipe_pump(handle, writer_slot, connect, shutdown, addr, ready_tx)
+				})
 				.inspect_err(|e| error!("Failed to spawn pipe pump thread: {}", e))
 				.map_err(Error::spawn)?;
 		}
+		ready_rx.recv().map_err(|_| {
+			Error::spawn(io::Error::other("pump thread exited before it was ready"))
+		})??;
 
 		Ok(Self { writer_slot, pipe_handle, shutdown })
 	}
@@ -329,13 +336,14 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 /// the pump returns without disconnecting: the last handle references drop,
 /// the instance closes, and a still-connected client observes a graceful
 /// end-of-pipe rather than a forced disconnect.
-#[instrument(skip(handle, writer_slot, connect, shutdown))]
+#[instrument(skip(handle, writer_slot, connect, shutdown, ready))]
 fn run_pipe_pump<W, F>(
 	handle: Arc<OwnedHandle>,
 	writer_slot: Arc<Mutex<Option<WriterQueue>>>,
 	connect: F,
 	shutdown: Arc<Shutdown>,
 	addr: String,
+	ready: Sender<std::result::Result<(), Error>>,
 ) where
 	W: Write,
 	F: FnOnce() -> io::Result<W>,
@@ -344,6 +352,7 @@ fn run_pipe_pump<W, F>(
 		Ok(e) => e,
 		Err(e) => {
 			error!("Can't create pump op event: {}", e);
+			let _ = ready.send(Err(e.into()));
 			return;
 		}
 	};
@@ -351,9 +360,11 @@ fn run_pipe_pump<W, F>(
 		Ok(c) => c,
 		Err(e) => {
 			error!("Can't open channel writer: {}", e);
+			let _ = ready.send(Err(windows_core::Error::from(e).into()));
 			return;
 		}
 	};
+	let _ = ready.send(Ok(()));
 	let mut buf = vec![0u8; PIPE_BUFFER_SIZE as usize];
 	while !shutdown.is_signalled() {
 		trace!("Initiate connection to pipe client");

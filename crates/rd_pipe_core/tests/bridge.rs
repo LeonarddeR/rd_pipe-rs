@@ -63,6 +63,13 @@ fn send_without_client_is_not_connected() {
 }
 
 #[test]
+fn failing_connect_fails_new() {
+	let pipe = pipe_name("core_connect_fails", std::process::id() as usize);
+	let result = Bridge::new(&pipe, || Err::<Sink, _>(io::Error::other("no channel")));
+	assert!(result.is_err(), "Bridge::new succeeded without a channel writer");
+}
+
+#[test]
 fn data_flows_both_ways_with_flow_control() {
 	let pipe = pipe_name("core_round_trip", std::process::id() as usize);
 	let sink = Sink::default();
@@ -76,8 +83,13 @@ fn data_flows_both_ways_with_flow_control() {
 	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
 
 	bridge.send(b"to client").expect("send");
-	let mut buf = [0u8; 9];
-	client.read_exact(&mut buf).expect("client read");
+	let mut reader = client.try_clone().expect("client handle");
+	let (read_tx, read_rx) = std::sync::mpsc::channel();
+	std::thread::spawn(move || {
+		let mut buf = [0u8; 9];
+		let _ = read_tx.send(reader.read_exact(&mut buf).map(|()| buf));
+	});
+	let buf = read_rx.recv_timeout(DEADLINE).expect("client read timed out").expect("client read");
 	assert_eq!(&buf, b"to client");
 
 	client.write_all(b"to channel").expect("client write");
