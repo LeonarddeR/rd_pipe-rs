@@ -80,7 +80,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-hack
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.17
         with:
           tool: cargo-hack
       - name: cargo hack check
@@ -98,7 +98,7 @@ jobs:
           toolchain: nightly
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-udeps
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.17
         with:
           tool: cargo-udeps
       - name: cargo udeps
@@ -154,7 +154,7 @@ jobs:
           key: test-${{ matrix.name }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.17
         with:
           tool: cargo-nextest
 
