@@ -37,7 +37,7 @@ tempfile = { version = "3", default-features = false }
 tracing = { version = "0.1.44", default-features = false }
 tracing-appender = { version = "0.2.5", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
-windows-bindgen = { version = "0.101.0", default-features = false }
+windows-bindgen = { version = "0.104.0", default-features = false }
 windows-core = { version = "0.101.0", default-features = false }
 windows-registry = { version = "0.101.0", default-features = false }
 
