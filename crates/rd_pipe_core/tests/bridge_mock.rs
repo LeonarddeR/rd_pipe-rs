@@ -3,16 +3,28 @@
 
 mod common;
 
-use common::{DEADLINE, Sink, XOFF, XON, wait_until};
-use rd_pipe_core::Bridge;
+use common::{DEADLINE, Sink, wait_until};
+use rd_pipe_core::{Bridge, MockCtrl};
 
-fn mocked_bridge() -> (Bridge, rd_pipe_core::MockCtrl, Sink) {
+fn mocked_bridge() -> (Bridge, MockCtrl, Sink) {
 	let sink = Sink::default();
-	let (bridge, ctrl) = Bridge::new_mocked({
-		let sink = sink.clone();
-		move || Ok(sink)
-	})
+	let (bridge, ctrl) = Bridge::new_mocked(
+		{
+			let sink = sink.clone();
+			move || Ok(sink)
+		},
+		Sink::close,
+	)
 	.expect("mocked bridge");
+	(bridge, ctrl, sink)
+}
+
+/// Returns a mocked bridge that has forwarded `up` from its client.
+fn connected_bridge() -> (Bridge, MockCtrl, Sink) {
+	let (bridge, ctrl, sink) = mocked_bridge();
+	ctrl.connect();
+	ctrl.write(b"up");
+	assert!(wait_until(|| sink.bytes() == b"up"), "got {:?}", sink.bytes());
 	(bridge, ctrl, sink)
 }
 
@@ -21,59 +33,57 @@ fn connect_error_is_retried() {
 	let (bridge, ctrl, sink) = mocked_bridge();
 	ctrl.fail_next_connect();
 	ctrl.connect();
-	assert!(wait_until(|| sink.bytes() == [XON]), "no XON after retry, got {:?}", sink.bytes());
-
 	ctrl.write(b"up");
-	let expected: Vec<u8> = [&[XON][..], b"up"].concat();
-	assert!(wait_until(|| sink.bytes() == expected), "got {:?}", sink.bytes());
+	assert!(wait_until(|| sink.bytes() == b"up"), "got {:?}", sink.bytes());
 	bridge.send(b"down").expect("send");
 	assert_eq!(ctrl.read(DEADLINE), b"down");
 }
 
-/// Injects `fault` into the next write, then checks that the client is
-/// disconnected and that the next client is accepted.
-fn write_fault_disconnects_client(fault: fn(&rd_pipe_core::MockCtrl)) {
-	let (bridge, ctrl, sink) = mocked_bridge();
-	ctrl.connect();
-	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
-
-	fault(&ctrl);
-	bridge.send(b"chunk").expect("send");
-	assert!(wait_until(|| !ctrl.is_connected()), "client still connected");
-	assert!(wait_until(|| sink.bytes() == [XON, XOFF]), "no XOFF, got {:?}", sink.bytes());
-
-	ctrl.connect();
-	assert!(wait_until(|| sink.bytes() == [XON, XOFF, XON]), "no XON, got {:?}", sink.bytes());
+/// Applies `end` to a connected bridge, then checks that the client is
+/// disconnected and the channel is closed once.
+fn ending_the_client_closes_the_channel(end: impl FnOnce(&Bridge, &MockCtrl)) {
+	let (bridge, ctrl, sink) = connected_bridge();
+	end(&bridge, &ctrl);
+	assert!(wait_until(|| sink.is_released()), "the bridge still holds the channel");
+	assert_eq!(sink.closes(), 1);
+	assert!(!ctrl.is_connected(), "client still connected");
+	assert_eq!(sink.bytes(), b"up");
+	let err = bridge.send(b"late").expect_err("the client is gone");
+	assert!(err.is_not_connected(), "unexpected error: {err}");
 }
 
 #[test]
-fn short_write_disconnects_client_and_next_client_is_accepted() {
-	write_fault_disconnects_client(rd_pipe_core::MockCtrl::short_next_write);
+fn client_disconnect_closes_channel() {
+	ending_the_client_closes_the_channel(|_, ctrl| ctrl.disconnect());
 }
 
 #[test]
-fn write_error_disconnects_client_and_next_client_is_accepted() {
-	write_fault_disconnects_client(rd_pipe_core::MockCtrl::fail_next_write);
+fn read_error_closes_channel() {
+	ending_the_client_closes_the_channel(|_, ctrl| ctrl.fail_next_read());
 }
 
 #[test]
-fn read_error_writes_xoff() {
-	let (_bridge, ctrl, sink) = mocked_bridge();
-	ctrl.connect();
-	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
-
-	ctrl.fail_next_read();
-	assert!(wait_until(|| sink.bytes() == [XON, XOFF]), "no XOFF, got {:?}", sink.bytes());
-	assert!(wait_until(|| !ctrl.is_connected()), "client still connected");
+fn write_error_closes_channel() {
+	ending_the_client_closes_the_channel(|bridge, ctrl| {
+		ctrl.fail_next_write();
+		bridge.send(b"chunk").expect("send");
+	});
 }
 
 #[test]
-fn close_with_a_client_writes_no_xoff() {
-	let (bridge, ctrl, sink) = mocked_bridge();
-	ctrl.connect();
-	assert!(wait_until(|| sink.bytes() == [XON]), "no XON, got {:?}", sink.bytes());
+fn short_write_closes_channel() {
+	ending_the_client_closes_the_channel(|bridge, ctrl| {
+		ctrl.short_next_write();
+		bridge.send(b"chunk").expect("send");
+	});
+}
 
+#[test]
+fn close_with_a_client_does_not_close_the_channel_again() {
+	let (bridge, ctrl, sink) = connected_bridge();
 	bridge.close();
 	assert!(wait_until(|| !ctrl.is_connected()), "pipe instance still open");
-	assert_eq!(sink.bytes(), [XON]);
+	assert!(wait_until(|| sink.is_released()), "the bridge still holds the channel");
+	assert_eq!(sink.closes(), 0);
+	assert_eq!(sink.bytes(), b"up");
 }

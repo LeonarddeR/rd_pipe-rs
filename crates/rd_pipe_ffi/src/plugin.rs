@@ -214,6 +214,20 @@ impl ChannelWriter {
 		let channel = channel.resolve()?;
 		Ok(Self { channel, _mta: mta })
 	}
+
+	/// Closes the channel. This can call `OnClose` on the channel callback.
+	fn close(self) {
+		// SAFETY: `self.channel` is a live channel interface.
+		match unsafe { self.channel.Close() }.ok() {
+			Ok(()) => event!(name: "channel.close.success", Level::DEBUG, "closed channel"),
+			Err(e) => event!(
+				name: "channel.close.failure",
+				Level::ERROR,
+				error.message = %e,
+				"closing channel failed: {{error.message}}"
+			),
+		}
+	}
 }
 
 impl io::Write for ChannelWriter {
@@ -248,8 +262,9 @@ impl ChannelCallback {
 			pipe.name = %pipe,
 			"creating callback for pipe {{pipe.name}}"
 		);
-		let bridge = Bridge::new(pipe, move || ChannelWriter::new(&channel_agile))
-			.map_err(|e| com_error(&e))?;
+		let bridge =
+			Bridge::new(pipe, move || ChannelWriter::new(&channel_agile), ChannelWriter::close)
+				.map_err(|e| com_error(&e))?;
 		Ok(Self { bridge })
 	}
 }

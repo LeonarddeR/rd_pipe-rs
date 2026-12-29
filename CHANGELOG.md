@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plugin by DLL path, such as IronRDP's viewer with `--dvc-plugin`, can
   now load it.
 
+### Changed
+
+- The plugin no longer writes XON (`0x11`) and XOFF (`0x13`) to the
+  channel. When the pipe client disconnects or stalls, it closes the
+  channel with `IWTSVirtualChannel::Close`.
+- A channel serves one pipe client. The pipe goes away when that client
+  is gone.
+- The pipe is a message pipe. Each write by the pipe client is sent as
+  one channel message.
+
 ## [1.2.1] - 2026-11-30
 
 ### Changed

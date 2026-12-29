@@ -215,6 +215,7 @@ pub mod Windows {
 		pub type DWORD = u32;
 		pub const ERROR_BROKEN_PIPE: i32 = 109;
 		pub const ERROR_IO_PENDING: i32 = 997;
+		pub const ERROR_MORE_DATA: i32 = 234;
 		pub const ERROR_NOT_FOUND: i32 = 1168;
 		pub const ERROR_NO_DATA: i32 = 232;
 		pub const ERROR_OPERATION_ABORTED: i32 = 995;
@@ -264,8 +265,8 @@ pub mod Windows {
 		pub type PDWORD = *mut u32;
 		pub type PHANDLE = *mut *mut core::ffi::c_void;
 		pub const PIPE_ACCESS_DUPLEX: i32 = 3;
-		pub const PIPE_READMODE_BYTE: i32 = 0;
-		pub const PIPE_TYPE_BYTE: i32 = 0;
+		pub const PIPE_READMODE_MESSAGE: i32 = 2;
+		pub const PIPE_TYPE_MESSAGE: i32 = 4;
 		pub const PIPE_WAIT: i32 = 0;
 		pub type PSECURITY_DESCRIPTOR = *mut core::ffi::c_void;
 		pub type PSID = *mut core::ffi::c_void;

@@ -17,8 +17,8 @@ use tracing::{Level, event};
 use windows_core::{Error, Result, WIN32_ERROR};
 
 use crate::bindings::Windows::Win32::{
-	CancelIoEx, CreateEventW, ERROR_IO_PENDING, GetOverlappedResult, HANDLE, INFINITE, OVERLAPPED,
-	SetEvent, WAIT_TIMEOUT, WaitForMultipleObjects, WaitForSingleObject,
+	CancelIoEx, CreateEventW, ERROR_IO_PENDING, ERROR_MORE_DATA, GetOverlappedResult, HANDLE,
+	INFINITE, OVERLAPPED, SetEvent, WAIT_TIMEOUT, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 /// `WAIT_OBJECT_0` as the `i32` that wait results are matched against.
@@ -92,6 +92,25 @@ pub enum OverlappedWait {
 	Shutdown,
 }
 
+/// Whether a read failed only because the message is larger than its buffer.
+fn is_more_data(e: &Error) -> bool {
+	e.code() == WIN32_ERROR(ERROR_MORE_DATA as u32).into()
+}
+
+/// Returns the byte count of a completed overlapped operation. A read that
+/// got only the first part of a message counts as completed.
+///
+/// # Safety
+/// `overlapped` must reference a completed operation on `handle`.
+unsafe fn completed_bytes(handle: HANDLE, overlapped: &mut OVERLAPPED) -> Result<u32> {
+	let mut bytes = 0u32;
+	// SAFETY: guaranteed by the caller.
+	match unsafe { GetOverlappedResult(handle, overlapped, &raw mut bytes, false) }.ok() {
+		Err(e) if !is_more_data(&e) => Err(e),
+		_ => Ok(bytes),
+	}
+}
+
 /// Waits for a pending overlapped operation (its event is
 /// `overlapped.hEvent`) or the shutdown signal, whichever fires first. On
 /// shutdown — and on a failed wait — the operation is cancelled via
@@ -114,10 +133,8 @@ pub unsafe fn wait_overlapped(
 	let status = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), false, INFINITE) };
 	match status.cast_signed() {
 		WAIT_OBJECT_0 => {
-			let mut bytes = 0u32;
 			// SAFETY: the wait saw the operation that `overlapped` describes on `handle` complete.
-			unsafe { GetOverlappedResult(handle, overlapped, &raw mut bytes, false) }.ok()?;
-			Ok(OverlappedWait::Completed(bytes))
+			unsafe { completed_bytes(handle, overlapped) }.map(OverlappedWait::Completed)
 		}
 		n if n == WAIT_OBJECT_0 + 1 => {
 			// SAFETY: `overlapped` describes a pending operation on `handle`; the blocking
@@ -147,7 +164,8 @@ pub unsafe fn wait_overlapped(
 /// Runs one overlapped op to completion: `start` issues the op against the
 /// handle with an `OVERLAPPED` carrying `op_event` and returns the byte
 /// count of a synchronous completion, which is consumed directly. On
-/// `ERROR_IO_PENDING` the op is awaited via [`wait_overlapped`]; any other
+/// `ERROR_IO_PENDING` the op is awaited via [`wait_overlapped`]. On
+/// `ERROR_MORE_DATA` the op is complete with part of a message. Any other
 /// start error is returned as-is. The IO buffer `start` hands to the kernel
 /// must be borrowed from outside the closure so it stays alive until this
 /// returns.
@@ -165,6 +183,10 @@ where
 	match start(raw, &mut ov) {
 		Ok(n) => return Ok(OverlappedWait::Completed(n)),
 		Err(e) if e.code() == WIN32_ERROR(ERROR_IO_PENDING as u32).into() => {}
+		Err(e) if is_more_data(&e) => {
+			// SAFETY: `start` completed the operation on `handle` that `ov` describes.
+			return unsafe { completed_bytes(raw, &mut ov) }.map(OverlappedWait::Completed);
+		}
 		Err(e) => return Err(e),
 	}
 	// SAFETY: `start` issued the operation on `handle` with `ov`, whose `hEvent` is the
@@ -176,7 +198,7 @@ where
 pub(crate) mod test_util {
 	use crate::bindings::Windows::Win32::{
 		CreateNamedPipeW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
-		PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+		PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT,
 	};
 	use std::os::windows::io::{HandleOrInvalid, OwnedHandle};
 	use windows_core::{Error, HSTRING};
@@ -187,7 +209,7 @@ pub(crate) mod test_util {
 			CreateNamedPipeW(
 				&HSTRING::from(addr),
 				(FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_ACCESS_DUPLEX) as u32,
-				(PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT) as u32,
+				(PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT) as u32,
 				1,
 				65536,
 				65536,

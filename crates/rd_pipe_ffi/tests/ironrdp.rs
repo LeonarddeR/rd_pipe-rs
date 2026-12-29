@@ -69,20 +69,12 @@ fn ironrdp_loads_plugin_by_path_and_bridges_channel() {
 	let pipe_id = wait_for_pipe_id();
 
 	let mut client = common::connect_pipe_client(CHANNEL_NAME, pipe_id, TIMEOUT);
-	assert_eq!(recv_payload(&messages), [0x11], "expected XON on connect");
-
 	client.write_all(b"hello").expect("pipe write");
 	assert_eq!(recv_payload(&messages), b"hello");
 
 	channel.process(CHANNEL_ID.into(), b"world").expect("process server data");
 	let received = common::read_exact_with_timeout(&client, 5, TIMEOUT).expect("pipe read");
 	assert_eq!(received, b"world");
-
-	drop(client);
-	assert_eq!(recv_payload(&messages), [0x13], "expected XOFF on disconnect");
-
-	let client = common::connect_pipe_client(CHANNEL_NAME, pipe_id, TIMEOUT);
-	assert_eq!(recv_payload(&messages), [0x11], "expected XON on reconnect");
 
 	channel.close(CHANNEL_ID.into());
 	let end = common::read_exact_with_timeout(&client, 1, TIMEOUT).expect_err("pipe still open");

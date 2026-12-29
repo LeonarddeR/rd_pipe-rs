@@ -26,6 +26,13 @@ For each open channel, RD Pipe creates one named pipe:
 
 The pipe ACL is built from the caller's logon SID, so only the interactive user owning the session can connect.
 
+## Pipe behavior
+
+- The pipe is a message pipe. Each write by the pipe client is sent as one message on the channel. A message larger than 64 KiB is sent in parts.
+- RD Pipe writes nothing of its own to the channel or the pipe.
+- A channel serves one pipe client. When that client disconnects, or stops reading while more than 4 MiB is queued for it, RD Pipe closes the channel and the pipe goes away.
+- When the channel closes, the pipe client can still read the data received so far. It then sees the end of the pipe.
+
 ## Building from source
 
 Requires the MSVC Rust toolchain on Windows, version 1.98 or newer. Cross-platform builds are not supported.

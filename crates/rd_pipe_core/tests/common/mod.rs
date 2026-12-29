@@ -2,26 +2,42 @@
 // Shared helpers for the rd_pipe_core integration tests.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const XON: u8 = 0x11;
-pub const XOFF: u8 = 0x13;
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
-/// Channel side of a bridge: records every byte written to it.
+/// Channel side of a bridge: records every byte written to it and counts its closes.
 #[derive(Clone, Default)]
-pub struct Sink(Arc<Mutex<Vec<u8>>>);
+pub struct Sink {
+	bytes: Arc<Mutex<Vec<u8>>>,
+	closes: Arc<AtomicUsize>,
+}
 
 impl Sink {
 	pub fn bytes(&self) -> Vec<u8> {
-		self.0.lock().unwrap().clone()
+		self.bytes.lock().unwrap().clone()
+	}
+
+	/// Closes the channel.
+	pub fn close(self) {
+		self.closes.fetch_add(1, Ordering::SeqCst);
+	}
+
+	pub fn closes(&self) -> usize {
+		self.closes.load(Ordering::SeqCst)
+	}
+
+	/// Whether every other clone has been dropped.
+	pub fn is_released(&self) -> bool {
+		Arc::strong_count(&self.bytes) == 1
 	}
 }
 
 impl Write for Sink {
 	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-		self.0.lock().unwrap().extend_from_slice(buf);
+		self.bytes.lock().unwrap().extend_from_slice(buf);
 		Ok(buf.len())
 	}
 
