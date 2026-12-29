@@ -95,14 +95,17 @@ jobs:
       - name: Install rust
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly
+          toolchain: stable
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-udeps
         uses: taiki-e/install-action@v2.91.10
         with:
           tool: cargo-udeps
       - name: cargo udeps
-        run: cargo +nightly udeps --workspace --all-targets --all-features --locked
+        env:
+          # Allows the unstable compiler flag cargo-udeps passes.
+          RUSTC_BOOTSTRAP: 1
+        run: cargo udeps --workspace --all-targets --all-features --locked
 
   test:
     name: Test (${{ matrix.name }})
