@@ -11,7 +11,7 @@ use serial_test::serial;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows_core::WIN32_ERROR;
+use windows_core::{Interface, WIN32_ERROR};
 
 /// Calls the plugin's `Initialize` with `mgr`.
 fn initialize(plugin: &IWTSPlugin, mgr: &IWTSVirtualChannelManager) -> windows_core::Result<()> {
@@ -67,6 +67,31 @@ fn initialize_creates_listeners_per_channel() {
 	assert!(names.contains("RdPipeTest"), "expected CreateListener(\"RdPipeTest\"), got {names:?}");
 
 	drop(plugin);
+}
+
+/// `VirtualChannelGetInstance` fills one entry of a larger array with a working plugin.
+#[test]
+#[serial]
+fn exported_plugin_creates_listener() {
+	let hkcu = common::HkcuOverride::new().expect("override hkcu");
+	hkcu.write_channel_names(&["RdPipeTest"]).expect("write channel names");
+
+	let get_instance = common::virtual_channel_get_instance(common::DllHandle::load());
+	let mut plugins = [core::ptr::null_mut(); 2];
+	let mut count = 2;
+	// SAFETY: `plugins` holds `count` entries; all pointers are valid for the duration of the call.
+	unsafe { get_instance(&IWTSPlugin::IID, &raw mut count, plugins.as_mut_ptr()) }
+		.ok()
+		.expect("VirtualChannelGetInstance failed");
+	assert_eq!(count, 1);
+	assert!(!plugins[0].is_null(), "no plugin in the array");
+	assert!(plugins[1].is_null(), "second array entry written");
+	// SAFETY: the export succeeded and handed over an `IWTSPlugin` reference.
+	let plugin = unsafe { IWTSPlugin::from_raw(plugins[0]) };
+
+	let (mgr_iface, mgr_state) = common::FakeChannelMgr::new();
+	initialize(&plugin, &mgr_iface).expect("Initialize failed");
+	get_listener_cb(&mgr_state, "RdPipeTest");
 }
 
 /// Get the first listener callback with the given channel name from mgr state.

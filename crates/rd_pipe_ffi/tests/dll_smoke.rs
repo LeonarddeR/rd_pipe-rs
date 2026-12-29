@@ -17,6 +17,7 @@ fn dll_loads_and_exports_present() {
 	// `DllGetClassObject` and `DllCanUnloadNow` are required by the COM
 	// in-proc-server contract; `DllInstall` is the regsvr32 /i hook this
 	// crate uses for registration. `DllMain` is the module entry point.
+	// `VirtualChannelGetInstance` creates the plugin without COM registration.
 	// SAFETY: the symbols are only looked up, never called.
 	unsafe {
 		let _: libloading::Symbol<unsafe extern "system" fn()> =
@@ -25,10 +26,16 @@ fn dll_loads_and_exports_present() {
 			lib.get(b"DllInstall\0").expect("DllInstall export missing");
 		let _: libloading::Symbol<unsafe extern "system" fn()> =
 			lib.get(b"DllMain\0").expect("DllMain export missing");
+		let _: libloading::Symbol<unsafe extern "system" fn()> = lib
+			.get(b"VirtualChannelGetInstance\0")
+			.expect("VirtualChannelGetInstance export missing");
 	}
 }
 
-use common::bindings::Windows::Win32::{CLASS_E_CLASSNOTAVAILABLE, E_UNEXPECTED, IClassFactory};
+use common::bindings::Windows::Win32::{
+	CLASS_E_CLASSNOTAVAILABLE, E_INVALIDARG, E_NOINTERFACE, E_POINTER, E_UNEXPECTED, IClassFactory,
+	IWTSPlugin, S_OK,
+};
 use core::ffi::c_void;
 use windows_core::{GUID, Interface};
 
@@ -63,6 +70,61 @@ fn bad_iid_returns_e_unexpected() {
 
 	assert_eq!(hr, E_UNEXPECTED, "expected E_UNEXPECTED, got {hr:?}");
 	assert!(out.is_null(), "ppv should have been written to null on rejection");
+}
+
+#[test]
+fn get_instance_without_array_reports_one_plugin() {
+	let get_instance = common::virtual_channel_get_instance(common::DllHandle::load());
+	let mut count = 0;
+
+	// SAFETY: the IID and count pointers are valid for the duration of the call; a null array
+	// asks for the number of plugins.
+	let hr = unsafe { get_instance(&IWTSPlugin::IID, &raw mut count, core::ptr::null_mut()) };
+
+	assert_eq!(hr, S_OK);
+	assert_eq!(count, 1);
+}
+
+#[test]
+fn get_instance_rejects_unknown_interface() {
+	let get_instance = common::virtual_channel_get_instance(common::DllHandle::load());
+	let mut count = 1;
+	let mut out: *mut c_void = core::ptr::null_mut();
+
+	// SAFETY: all three pointers are valid for the duration of the call.
+	let hr = unsafe { get_instance(&IClassFactory::IID, &raw mut count, &raw mut out) };
+
+	assert_eq!(hr, E_NOINTERFACE);
+	assert!(out.is_null(), "array written on rejection");
+}
+
+#[test]
+fn get_instance_rejects_null_arguments() {
+	let get_instance = common::virtual_channel_get_instance(common::DllHandle::load());
+	let mut count = 1;
+	let mut out: *mut c_void = core::ptr::null_mut();
+
+	// SAFETY: the count and array pointers are valid; the export checks the IID for null.
+	let null_iid = unsafe { get_instance(core::ptr::null(), &raw mut count, &raw mut out) };
+	// SAFETY: the IID and array pointers are valid; the export checks the count for null.
+	let null_count = unsafe { get_instance(&IWTSPlugin::IID, core::ptr::null_mut(), &raw mut out) };
+
+	assert_eq!(null_iid, E_POINTER);
+	assert_eq!(null_count, E_POINTER);
+	assert!(out.is_null(), "array written on rejection");
+}
+
+#[test]
+fn get_instance_rejects_empty_array() {
+	let get_instance = common::virtual_channel_get_instance(common::DllHandle::load());
+	let mut count = 0;
+	let mut out: *mut c_void = core::ptr::null_mut();
+
+	// SAFETY: all three pointers are valid for the duration of the call.
+	let hr = unsafe { get_instance(&IWTSPlugin::IID, &raw mut count, &raw mut out) };
+
+	assert_eq!(hr, E_INVALIDARG);
+	assert!(out.is_null(), "array written on rejection");
 }
 
 #[test]

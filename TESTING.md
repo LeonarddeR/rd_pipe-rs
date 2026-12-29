@@ -38,11 +38,13 @@ Unit tests cover the following modules. The registry writes in `crates/rd_pipe_c
 ### 7. DLL Integration Tests (`crates/rd_pipe_ffi/tests/`)
 
 The `crates/rd_pipe_ffi/tests/` directory holds Cargo integration tests that load the built
-`rd_pipe.dll` artifact and emulate the RDS host side end-to-end. Two
+`rd_pipe.dll` artifact and emulate the RDS host side end-to-end. Three
 binaries:
 
 - **`crates/rd_pipe_ffi/tests/dll_smoke.rs`** — confirms DLL exports resolve and
   `DllGetClassObject` rejects bad CLSID/IID with the expected HRESULTs.
+  `VirtualChannelGetInstance` reports one plugin, and rejects an unknown
+  interface, null arguments and an empty array.
   Implicitly verifies `DllMain(DLL_PROCESS_ATTACH)` succeeded.
 - **`crates/rd_pipe_ffi/tests/dvc_emulation.rs`** — drives the full plugin lifecycle:
   factory creation, `Initialize` against a fake `IWTSVirtualChannelManager`,
@@ -53,7 +55,12 @@ binaries:
   buffer, `OnClose` cleanup (draining accepted data to a reading client;
   severing a non-reading client after the drain timeout), graceful
   teardown on channel write failure and on callback release without
-  `OnClose`, and multi-channel listener creation.
+  `OnClose`, and multi-channel listener creation. A plugin created through
+  `VirtualChannelGetInstance` registers its listener too.
+- **`crates/rd_pipe_ffi/tests/ironrdp.rs`** — loads the DLL by path with
+  IronRDP's plugin loader (`ironrdp-dvc-com-plugin`), as its viewer does.
+  Covers data in both directions, XON/XOFF, client reconnect and the
+  graceful end-of-pipe on channel close. No RDP connection is involved.
 
 A shared helper module `crates/rd_pipe_ffi/tests/common/mod.rs` provides:
 
@@ -256,12 +263,13 @@ Current test coverage by module:
 - `registration.rs`: unit tests (flag parsing)
 - `class_factory.rs`: unit tests (LockServer)
 
-**Total**: 17 unit tests + 29 integration tests covering core functionality and end-to-end COM/pipe lifecycle
+**Total**: 26 unit tests + 38 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
-- `crates/rd_pipe_core/tests/bridge.rs`: 2 integration tests (no client, data both ways with flow control)
+- `crates/rd_pipe_core/tests/bridge.rs`: 4 integration tests (no client, failing channel writer, data both ways with flow control, writer flush)
 - `crates/rd_pipe_core/tests/bridge_mock.rs`: 5 integration tests (connect retry, short write, write failure, read failure, close)
-- `crates/rd_pipe_ffi/tests/dll_smoke.rs`: 5 integration tests (DLL load, exports, bad CLSID/IID, FakeVirtualChannel smoke, HkcuOverride smoke)
-- `crates/rd_pipe_ffi/tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
+- `crates/rd_pipe_ffi/tests/dll_smoke.rs`: 9 integration tests (DLL load, exports, bad CLSID/IID, `VirtualChannelGetInstance` count and rejections, FakeVirtualChannel smoke, HkcuOverride smoke)
+- `crates/rd_pipe_ffi/tests/dvc_emulation.rs`: 19 integration tests (full plugin lifecycle scenarios)
+- `crates/rd_pipe_ffi/tests/ironrdp.rs`: 1 integration test (IronRDP's plugin loader)
 
 ## Future Improvements
 

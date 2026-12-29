@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The DLL exports `VirtualChannelGetInstance` again. Clients that load a
+  plugin by DLL path, such as IronRDP's viewer with `--dvc-plugin`, can
+  now load it.
+
 ## [1.2.1] - 2026-11-30
 
 ### Changed

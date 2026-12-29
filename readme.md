@@ -57,6 +57,12 @@ Flags:
 | `x` | Register as Citrix module (x86 only) |
 | `m` | Write to `HKLM` instead of `HKCU` |
 
+Clients that load a plugin by DLL path, such as IronRDP's viewer with `--dvc-plugin`, use the `VirtualChannelGetInstance` export and need no add-in registration. The channel names still come from the registry, so register with the `c` flag:
+
+```
+regsvr32 /i:"c ChannelOne ChannelTwo" rd_pipe.dll
+```
+
 Uninstall:
 
 ```

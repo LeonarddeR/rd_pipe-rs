@@ -14,9 +14,9 @@
 
 //! COM in-process server (`rd_pipe.dll`) for the Remote Desktop dynamic virtual channel client.
 //!
-//! The DLL exports `DllMain`, `DllGetClassObject` and `DllInstall`. It
-//! translates the COM plugin interfaces into calls to [`rd_pipe_core`], which
-//! bridges each channel to a named pipe.
+//! The DLL exports `DllMain`, `DllGetClassObject`, `VirtualChannelGetInstance`
+//! and `DllInstall`. It translates the COM plugin interfaces into calls to
+//! [`rd_pipe_core`], which bridges each channel to a named pipe.
 
 #[expect(
 	non_snake_case,
@@ -37,11 +37,12 @@ mod plugin;
 
 use crate::bindings::Windows::Win32::{
 	CLASS_E_CLASSNOTAVAILABLE, DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH, DisableThreadLibraryCalls,
-	E_INVALIDARG, E_POINTER, E_UNEXPECTED, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+	E_INVALIDARG, E_NOINTERFACE, E_POINTER, E_UNEXPECTED, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
 	GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW, HMODULE,
-	IClassFactory, S_OK, UNICODE_STRING_MAX_CHARS,
+	IClassFactory, IWTSPlugin, S_OK, UNICODE_STRING_MAX_CHARS,
 };
 use crate::class_factory::ClassFactory;
+use crate::plugin::Plugin;
 use core::{ffi::c_void, str::FromStr};
 use rd_pipe_core::registration::{self, Flags};
 use rd_pipe_core::{CLSID, config};
@@ -168,6 +169,55 @@ pub unsafe extern "system" fn DllGetClassObject(
 	event!(name: "dll.get_class_object.success", Level::TRACE, "returning class factory");
 	// SAFETY: `ppv` is non-null and writable; the caller takes over the reference.
 	unsafe { *ppv = factory.into_raw() };
+	S_OK
+}
+
+/// Creates the plugin without COM registration.
+///
+/// With a null `ppobjarray`, only sets `pnumobjs` to the number of plugins, 1.
+/// Otherwise `pnumobjs` holds the length of the array and receives the number
+/// of plugins written to it.
+///
+/// # Safety
+/// `riid` and `pnumobjs` must be null or valid. `ppobjarray` must be null or
+/// have room for `pnumobjs` pointers.
+#[unsafe(no_mangle)]
+#[instrument(skip_all)]
+pub unsafe extern "system" fn VirtualChannelGetInstance(
+	riid: *const GUID,
+	pnumobjs: *mut u32,
+	ppobjarray: *mut *mut c_void,
+) -> HRESULT {
+	init_logging();
+	event!(name: "dll.get_instance.start", Level::DEBUG, "VirtualChannelGetInstance called");
+	if riid.is_null() || pnumobjs.is_null() {
+		return E_POINTER;
+	}
+	// SAFETY: `riid` is non-null and readable, per this function's contract.
+	let iid = unsafe { *riid };
+	if iid != IWTSPlugin::IID {
+		event!(
+			name: "dll.get_instance.unknown_interface",
+			Level::ERROR,
+			com.iid = ?iid,
+			"VirtualChannelGetInstance called for unknown interface {{com.iid}}"
+		);
+		return E_NOINTERFACE;
+	}
+	// SAFETY: `pnumobjs` is non-null and writable, per this function's contract.
+	let count = unsafe { &mut *pnumobjs };
+	if !ppobjarray.is_null() {
+		if *count == 0 {
+			event!(name: "dll.get_instance.empty_array", Level::ERROR, "plugin array has no room");
+			return E_INVALIDARG;
+		}
+		let plugin: IWTSPlugin = Plugin::new().into();
+		// SAFETY: `ppobjarray` has room for at least one pointer; the caller takes over the
+		// reference.
+		unsafe { *ppobjarray = plugin.into_raw() };
+	}
+	*count = 1;
+	event!(name: "dll.get_instance.success", Level::TRACE, "returning plugin count or instance");
 	S_OK
 }
 

@@ -83,13 +83,13 @@ The script can be exercised on a Windows ARM64 host: build both staticlibs+DLLs 
 
 Uninstall: `regsvr32 /u /i:"<flags>"`. `rd_pipe_core::registration::Flags::parse` reads the flags (`CMD_*` constants in `crates/rd_pipe_core/src/registration.rs`).
 
-Log level read from `HKCU\...\CLSID\{...}\LogLevel` (fallback HKLM) via `rd_pipe_core::config::log_level`, values 1–5 → tracing `Level`. Logs written to `%TEMP%\RdPipe.log`. Logging starts on the first `DllGetClassObject` or `DllInstall` call (`init_logging`), not in `DllMain`, which holds the loader lock.
+Log level read from `HKCU\...\CLSID\{...}\LogLevel` (fallback HKLM) via `rd_pipe_core::config::log_level`, values 1–5 → tracing `Level`. Logs written to `%TEMP%\RdPipe.log`. Logging starts on the first `DllGetClassObject`, `VirtualChannelGetInstance` or `DllInstall` call (`init_logging`), not in `DllMain`, which holds the loader lock.
 
 Logging follows M-LOG-STRUCTURED: every event is an `event!` with `name: "<component>.<operation>.<state>"`, named fields (OpenTelemetry names such as `error.message`, `file.name` and `host.arch` where one exists) and a `{{field}}` message template. Use `event!`, not `trace!`/`debug!`: the level macros reject `name:` combined with dotted field names. The fmt subscriber drops fields whose names start with `log.` (its `tracing-log` feature), so no field uses that prefix. Panic messages are logged with `?`, so a multi-line message stays on one line. SIDs, the pipe SDDL and full DLL paths are never logged; the `logon_sid_stays_out_of_logs` test in `rd_pipe_core`'s `security` module guards the SID.
 
 ## Architecture
 
-Entry points live in `crates/rd_pipe_ffi/src/lib.rs`: `DllMain` (disables thread library calls), `DllGetClassObject` (hand out `ClassFactory`), `DllInstall` (registry setup through `rd_pipe_core::registration`). `rd_pipe_ffi` only translates between COM and `rd_pipe_core`; the pipe logic lives in `rd_pipe_core`'s `Bridge`. No async runtime — all pipe IO is overlapped Win32 on dedicated `std::thread`s.
+Entry points live in `crates/rd_pipe_ffi/src/lib.rs`: `DllMain` (disables thread library calls), `DllGetClassObject` (hand out `ClassFactory`), `VirtualChannelGetInstance` (hand out a `Plugin` to clients that load the DLL by path, such as IronRDP), `DllInstall` (registry setup through `rd_pipe_core::registration`). `rd_pipe_ffi` only translates between COM and `rd_pipe_core`; the pipe logic lives in `rd_pipe_core`'s `Bridge`. No async runtime — all pipe IO is overlapped Win32 on dedicated `std::thread`s.
 
 Call flow inside an RDS client:
 

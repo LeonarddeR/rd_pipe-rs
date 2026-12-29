@@ -50,6 +50,8 @@ windows-core = { workspace = true, features = ["std", "proc-macros"] }
 windows-registry = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+ironrdp-dvc.workspace = true
+ironrdp-dvc-com-plugin.workspace = true
 libloading = { workspace = true, features = ["std"] }
 parking_lot.workspace = true
 serial_test = { workspace = true, features = ["logging", "async"] }

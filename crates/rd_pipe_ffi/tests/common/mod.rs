@@ -323,6 +323,21 @@ impl DllHandle {
 	}
 }
 
+pub type VirtualChannelGetInstanceFn = unsafe extern "system" fn(
+	riid: *const GUID,
+	pnumobjs: *mut u32,
+	ppobjarray: *mut *mut core::ffi::c_void,
+) -> HRESULT;
+
+/// Resolves the `VirtualChannelGetInstance` export.
+pub fn virtual_channel_get_instance(
+	dll: &DllHandle,
+) -> libloading::Symbol<'static, VirtualChannelGetInstanceFn> {
+	// SAFETY: the export has the `VirtualChannelGetInstanceFn` signature.
+	unsafe { dll.lib().get(b"VirtualChannelGetInstance\0") }
+		.expect("VirtualChannelGetInstance export missing")
+}
+
 /// Calls `DllGetClassObject` → `IClassFactory`, then `CreateInstance` →
 /// `IWTSPlugin`.
 pub fn create_plugin(dll: &DllHandle) -> IWTSPlugin {
