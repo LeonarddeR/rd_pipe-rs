@@ -16,13 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking:** The plugin no longer writes XON (`0x11`) and XOFF (`0x13`)
-  to the channel. A server that waits for XON needs a pipe client that
-  sends it. When the pipe client disconnects or stalls, or a channel write
-  fails, the plugin closes the channel with `IWTSVirtualChannel::Close`.
-- **Breaking:** A channel serves one pipe client. The pipe goes away when
-  that client is gone, so a client cannot reconnect to the same pipe.
-- The pipe is a message pipe. Each write by the pipe client is sent as
-  one channel message.
+  to the channel. If a server waits for XON, the pipe client has to send
+  it. The plugin now closes the channel with `IWTSVirtualChannel::Close`
+  when the pipe client disconnects or stalls, or when a channel write
+  fails.
+- **Breaking:** Each channel serves a single pipe client. The pipe closes
+  when that client is gone, so a client cannot reconnect to the same pipe.
+- The pipe is now a message-type pipe: each write by the pipe client
+  becomes one channel message.
 
 ## [1.2.1] - 2026-11-30
 
