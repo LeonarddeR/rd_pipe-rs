@@ -33,11 +33,42 @@ fn dll_loads_and_exports_present() {
 }
 
 use common::bindings::Windows::Win32::{
-	CLASS_E_CLASSNOTAVAILABLE, E_INVALIDARG, E_NOINTERFACE, E_POINTER, E_UNEXPECTED, IClassFactory,
-	IWTSPlugin, S_OK,
+	CLASS_E_CLASSNOTAVAILABLE, E_INVALIDARG, E_NOINTERFACE, E_POINTER, E_UNEXPECTED,
+	GetFileVersionInfoSizeW, GetFileVersionInfoW, IClassFactory, IWTSPlugin, S_OK, VerQueryValueW,
 };
 use core::ffi::c_void;
-use windows_core::{GUID, Interface};
+use windows_core::{GUID, HSTRING, Interface, PCWSTR, w};
+
+#[test]
+fn version_information_matches_the_crate() {
+	let path = common::dll_path();
+	let file = HSTRING::from(path.as_path());
+	// SAFETY: the path is valid for the duration of the call.
+	let size = unsafe { GetFileVersionInfoSizeW(&file, None) };
+	assert_ne!(size, 0, "no version information in {}", path.display());
+
+	let mut info = vec![0_u8; size as usize];
+	// SAFETY: `info` holds `size` writable bytes.
+	unsafe { GetFileVersionInfoW(&file, None, size, info.as_mut_ptr().cast()) }.ok().unwrap();
+
+	let mut value: *mut c_void = core::ptr::null_mut();
+	let mut length = 0;
+	// SAFETY: `info` holds the version information; the out pointers are valid for the call.
+	unsafe {
+		VerQueryValueW(
+			info.as_ptr().cast(),
+			w!(r"\StringFileInfo\040904b0\FileVersion"),
+			&raw mut value,
+			&raw mut length,
+		)
+	}
+	.ok()
+	.expect("FileVersion missing");
+	// SAFETY: on success `value` points to a NUL-terminated string inside `info`.
+	let version = unsafe { PCWSTR::from_raw(value.cast()).to_string() }.unwrap();
+
+	assert_eq!(version, env!("CARGO_PKG_VERSION"));
+}
 
 #[test]
 fn bad_clsid_returns_class_e_classnotavailable() {

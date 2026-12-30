@@ -5,6 +5,7 @@
 #   -Arm64ecLib : path to target\arm64ec-pc-windows-msvc\release\rd_pipe.lib
 #   -Arm64Dll   : path to target\aarch64-pc-windows-msvc\release\rd_pipe.dll
 #   -Arm64ecDll : path to target\arm64ec-pc-windows-msvc\release\rd_pipe.dll
+#   -VersionResource : path to the main_res.res that the rd_pipe_ffi build script compiled
 #   -OutDir     : directory to place the merged rd_pipe.dll
 #
 # Requires a VS Developer Command Prompt environment (vcvarsall arm64 or the
@@ -29,6 +30,7 @@ param(
     [Parameter(Mandatory)] [string] $Arm64ecLib,
     [Parameter(Mandatory)] [string] $Arm64Dll,
     [Parameter(Mandatory)] [string] $Arm64ecDll,
+    [Parameter(Mandatory)] [string] $VersionResource,
     [Parameter(Mandatory)] [string] $OutDir
 )
 
@@ -145,7 +147,7 @@ Write-Host "==> Linking ARM64X DLL..."
     "/LIBPATH:$sdkLib\um\x64" `
     "/defArm64Native:$defArm64" "/def:$defArm64ec" `
     "/out:$outDll" `
-    $Arm64Lib $Arm64ecLib @importLibs $msvcrtLib
+    $Arm64Lib $Arm64ecLib $VersionResource @importLibs $msvcrtLib
 if ($LASTEXITCODE -ne 0) { throw "link.exe failed ($LASTEXITCODE)" }
 
 Write-Host "==> Built: $outDll"

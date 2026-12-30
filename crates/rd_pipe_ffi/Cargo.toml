@@ -49,6 +49,9 @@ tracing-subscriber = { workspace = true, features = ["parking_lot", "tracing-log
 windows-core = { workspace = true, features = ["std", "proc-macros"] }
 windows-registry = { workspace = true, features = ["std"] }
 
+[build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
 ironrdp-dvc.workspace = true
 ironrdp-dvc-com-plugin.workspace = true

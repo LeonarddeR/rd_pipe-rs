@@ -33,3 +33,7 @@
     KEY_ALL_ACCESS
     RegLoadAppKeyW
     RegOverridePredefKey
+
+    GetFileVersionInfoSizeW
+    GetFileVersionInfoW
+    VerQueryValueW

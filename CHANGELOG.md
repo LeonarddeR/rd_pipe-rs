@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The DLL contains version information: the version, product name,
+  description, company and copyright.
+
 ## [2.0.0] - 2026-12-30
 
 ### Added

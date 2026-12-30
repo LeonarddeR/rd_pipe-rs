@@ -1,6 +1,42 @@
 pub mod Windows {
 	pub mod Win32 {
 		#[inline]
+		pub unsafe fn GetFileVersionInfoSizeW<P0>(
+			lptstrfilename: P0,
+			lpdwhandle: Option<LPDWORD>,
+		) -> DWORD
+		where
+			P0: windows_core::Param<windows_core::PCWSTR>,
+		{
+			windows_core::link!("version.dll" "system" fn GetFileVersionInfoSizeW(lptstrfilename : windows_core::PCWSTR, lpdwhandle : LPDWORD) -> DWORD);
+			unsafe {
+				GetFileVersionInfoSizeW(
+					lptstrfilename.param().abi(),
+					lpdwhandle.unwrap_or(core::mem::zeroed()) as _,
+				)
+			}
+		}
+		#[inline]
+		pub unsafe fn GetFileVersionInfoW<P0>(
+			lptstrfilename: P0,
+			dwhandle: Option<DWORD>,
+			dwlen: DWORD,
+			lpdata: LPVOID,
+		) -> windows_core::BOOL
+		where
+			P0: windows_core::Param<windows_core::PCWSTR>,
+		{
+			windows_core::link!("version.dll" "system" fn GetFileVersionInfoW(lptstrfilename : windows_core::PCWSTR, dwhandle : DWORD, dwlen : DWORD, lpdata : LPVOID) -> windows_core::BOOL);
+			unsafe {
+				GetFileVersionInfoW(
+					lptstrfilename.param().abi(),
+					dwhandle.unwrap_or(core::mem::zeroed()) as _,
+					dwlen,
+					lpdata as _,
+				)
+			}
+		}
+		#[inline]
 		pub unsafe fn RegLoadAppKeyW<P0>(
 			lpfile: P0,
 			phkresult: PHKEY,
@@ -26,6 +62,19 @@ pub mod Windows {
 		pub unsafe fn RegOverridePredefKey(hkey: HKEY, hnewhkey: Option<HKEY>) -> LSTATUS {
 			windows_core::link!("advapi32.dll" "system" fn RegOverridePredefKey(hkey : HKEY, hnewhkey : HKEY) -> LSTATUS);
 			unsafe { RegOverridePredefKey(hkey, hnewhkey.unwrap_or(core::mem::zeroed()) as _) }
+		}
+		#[inline]
+		pub unsafe fn VerQueryValueW<P1>(
+			pblock: LPCVOID,
+			lpsubblock: P1,
+			lplpbuffer: *mut LPVOID,
+			pulen: PUINT,
+		) -> windows_core::BOOL
+		where
+			P1: windows_core::Param<windows_core::PCWSTR>,
+		{
+			windows_core::link!("version.dll" "system" fn VerQueryValueW(pblock : LPCVOID, lpsubblock : windows_core::PCWSTR, lplpbuffer : *mut LPVOID, pulen : PUINT) -> windows_core::BOOL);
+			unsafe { VerQueryValueW(pblock, lpsubblock.param().abi(), lplpbuffer as _, pulen as _) }
 		}
 		pub type BYTE = u8;
 		pub type CHAR = i8;
@@ -656,8 +705,12 @@ pub mod Windows {
 		pub type LONG = i32;
 		pub type LONGLONG = i64;
 		pub type LPCOLESTR = *const u16;
+		pub type LPCVOID = *const core::ffi::c_void;
+		pub type LPDWORD = *mut u32;
+		pub type LPVOID = *mut core::ffi::c_void;
 		pub type LSTATUS = i32;
 		pub type PHKEY = *mut *mut HKEY__;
+		pub type PUINT = *mut u32;
 		pub type PVOID = *mut core::ffi::c_void;
 		pub type REGSAM = u32;
 		#[repr(C, packed(8))]

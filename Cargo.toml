@@ -42,6 +42,7 @@ tracing-subscriber = { version = "0.3.24", default-features = false }
 windows-bindgen = { version = "0.104.0", default-features = false }
 windows-core = { version = "0.101.0", default-features = false }
 windows-registry = { version = "0.101.0", default-features = false }
+winresource = { version = "0.1.34", default-features = false }
 
 [profile.release]
 lto = true

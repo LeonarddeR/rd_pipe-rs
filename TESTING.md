@@ -45,6 +45,7 @@ binaries:
   `DllGetClassObject` rejects bad CLSID/IID with the expected HRESULTs.
   `VirtualChannelGetInstance` reports one plugin, and rejects an unknown
   interface, null arguments and an empty array.
+  The version information in the DLL matches the crate version.
   Implicitly verifies `DllMain(DLL_PROCESS_ATTACH)` succeeded.
 - **`crates/rd_pipe_ffi/tests/dvc_emulation.rs`** — drives the full plugin lifecycle:
   factory creation, `Initialize` against a fake `IWTSVirtualChannelManager`,
@@ -263,11 +264,11 @@ Current test coverage by module:
 - `registration.rs`: unit tests (flag parsing)
 - `class_factory.rs`: unit tests (LockServer)
 
-**Total**: 26 unit tests + 44 integration tests covering core functionality and end-to-end COM/pipe lifecycle
+**Total**: 26 unit tests + 45 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
 - `crates/rd_pipe_core/tests/bridge.rs`: 10 integration tests (no client, failing channel writer, data both ways until the client disconnects, client gone before it is accepted with and without a message, client that writes nothing, stalled client, writer flush, message boundaries, large message)
 - `crates/rd_pipe_core/tests/bridge_mock.rs`: 6 integration tests (connect failure, client disconnect, short write, write failure, read failure, close)
-- `crates/rd_pipe_ffi/tests/dll_smoke.rs`: 9 integration tests (DLL load, exports, bad CLSID/IID, `VirtualChannelGetInstance` count and rejections, FakeVirtualChannel smoke, HkcuOverride smoke)
+- `crates/rd_pipe_ffi/tests/dll_smoke.rs`: 10 integration tests (DLL load, exports, version information, bad CLSID/IID, `VirtualChannelGetInstance` count and rejections, FakeVirtualChannel smoke, HkcuOverride smoke)
 - `crates/rd_pipe_ffi/tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
 - `crates/rd_pipe_ffi/tests/ironrdp.rs`: 1 integration test (IronRDP's plugin loader)
 
