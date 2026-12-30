@@ -160,23 +160,19 @@ fn each_client_write_is_one_channel_write() {
 }
 
 #[test]
-fn message_larger_than_the_read_buffer_arrives_in_full() {
+fn message_larger_than_the_read_buffer_is_one_channel_write() {
 	let pipe = pipe_name("core_large_message", std::process::id() as usize);
-	let sink = Sink::default();
-	let _bridge = Bridge::new(
-		&pipe,
-		{
-			let sink = sink.clone();
-			move || Ok(sink)
-		},
-		Sink::close,
-	)
-	.expect("bridge");
+	let (writes_tx, writes) = mpsc::channel();
+	let _bridge =
+		Bridge::new(&pipe, move || Ok(BlockingWriter { writes: writes_tx, release: None }), drop)
+			.expect("bridge");
 
 	let mut client = connect_client(&pipe);
 	let message: Vec<u8> = (0..150_000u32).map(|i| u8::try_from(i % 251).unwrap()).collect();
 	client.write_all(&message).expect("client write");
 	client.write_all(b"after").expect("client write");
-	let expected = [&*message, b"after"].concat();
-	assert!(wait_until(|| sink.bytes() == expected), "got {} bytes", sink.bytes().len());
+
+	let first = writes.recv_timeout(DEADLINE).expect("first channel write");
+	assert!(first == message, "the first channel write has {} bytes", first.len());
+	assert_eq!(writes.recv_timeout(DEADLINE).expect("second channel write"), b"after");
 }

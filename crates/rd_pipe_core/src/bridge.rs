@@ -25,8 +25,8 @@ use windows_core::{HSTRING, Result, WIN32_ERROR};
 
 use crate::Error;
 use crate::bindings::Windows::Win32::{
-	ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ERROR_BROKEN_PIPE, ERROR_NO_DATA,
-	ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
+	ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ERROR_BROKEN_PIPE, ERROR_MORE_DATA,
+	ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
 	FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, HANDLE, OVERLAPPED, PIPE_ACCESS_DUPLEX,
 	PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT, ReadFile, WriteFile,
 };
@@ -35,7 +35,7 @@ use crate::security::{SecurityAttributes, logon_sid, pipe_sddl};
 
 /// Path prefix of every pipe name; [`pipe_name`] appends the channel name and an id.
 const PIPE_NAME_PREFIX: &str = r"\\.\pipe\RDPipe";
-/// Size of the pipe's in and out buffers and of one read from the pipe client, in bytes.
+/// Size of the pipe's in and out buffers, and the step in which the read buffer grows, in bytes.
 const PIPE_BUFFER_SIZE: u32 = 64 * 1024;
 /// Queued channel→pipe backlog (bytes) at which the client is considered
 /// stalled. Checked before admission, so a single chunk of any size still
@@ -145,26 +145,42 @@ fn connect_pipe(handle: &OwnedHandle, shutdown: &Shutdown, op_event: &OwnedHandl
 	})
 }
 
+/// Reads one whole message into the start of `buf`, which grows to fit it.
 fn read_pipe(
 	handle: &OwnedHandle,
 	shutdown: &Shutdown,
 	op_event: &OwnedHandle,
-	buf: &mut [u8],
+	buf: &mut Vec<u8>,
 ) -> PipeIo {
-	// SAFETY: `h` is the open pipe instance; `buf` and `ov` stay valid until
-	// `run_overlapped` has completed or cancelled the read.
-	run_pipe_op(handle, shutdown, op_event, |h, ov| unsafe {
-		let mut n = 0u32;
-		ReadFile(
-			h,
-			Some(buf.as_mut_ptr().cast()),
-			u32::try_from(buf.len()).unwrap_or(u32::MAX),
-			Some(&raw mut n),
-			Some(ov),
-		)
-		.ok()?;
-		Ok(n)
-	})
+	let mut filled = 0;
+	loop {
+		let free = &mut buf[filled..];
+		// SAFETY: `h` is the open pipe instance; `free` and `ov` stay valid until
+		// `run_overlapped` has completed or cancelled the read.
+		let result = run_pipe_op(handle, shutdown, op_event, |h, ov| unsafe {
+			let mut n = 0u32;
+			ReadFile(
+				h,
+				Some(free.as_mut_ptr().cast()),
+				u32::try_from(free.len()).unwrap_or(u32::MAX),
+				Some(&raw mut n),
+				Some(ov),
+			)
+			.ok()?;
+			Ok(n)
+		});
+		match result {
+			PipeIo::Done(n) => {
+				return PipeIo::Done(u32::try_from(filled).unwrap_or(u32::MAX).saturating_add(n));
+			}
+			// The read filled the buffer with part of the message.
+			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_MORE_DATA as u32).into() => {
+				filled = buf.len();
+				buf.resize(filled + PIPE_BUFFER_SIZE as usize, 0);
+			}
+			end => return end,
+		}
+	}
 }
 
 fn write_pipe(
@@ -220,7 +236,7 @@ impl Pipe {
 		}
 	}
 
-	fn read(&self, shutdown: &Shutdown, op_event: &OwnedHandle, buf: &mut [u8]) -> PipeIo {
+	fn read(&self, shutdown: &Shutdown, op_event: &OwnedHandle, buf: &mut Vec<u8>) -> PipeIo {
 		match self {
 			Self::Native(handle) => read_pipe(handle, shutdown, op_event, buf),
 			#[cfg(feature = "test-util")]
@@ -834,7 +850,7 @@ mod tests {
 		shutdown.signal();
 
 		client.write_all(b"ping").expect("client write");
-		let mut buf = [0u8; 8];
+		let mut buf = vec![0u8; 8];
 		match read_pipe(&server, &shutdown, &op_event, &mut buf) {
 			PipeIo::Done(n) => assert_eq!(&buf[..n as usize], b"ping"),
 			other => panic!("expected sync Done, got {other:?}"),
