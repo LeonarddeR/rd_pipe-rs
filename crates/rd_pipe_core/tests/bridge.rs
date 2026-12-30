@@ -78,7 +78,7 @@ fn data_flows_both_ways_until_the_client_disconnects() {
 }
 
 #[test]
-fn client_gone_before_accept_closes_channel() {
+fn client_gone_before_accept_is_skipped() {
 	let pipe = pipe_name("core_early_disconnect", std::process::id() as usize);
 	let sink = Sink::default();
 	let _bridge = Bridge::new(
@@ -95,6 +95,79 @@ fn client_gone_before_accept_closes_channel() {
 	)
 	.expect("bridge");
 
+	let mut client = connect_client(&pipe);
+	client.write_all(b"up").expect("client write");
+	assert!(wait_until(|| sink.bytes() == b"up"), "got {:?}", sink.bytes());
+	assert_eq!(sink.closes(), 0);
+}
+
+#[test]
+fn message_of_a_client_gone_before_accept_arrives() {
+	let pipe = pipe_name("core_early_message", std::process::id() as usize);
+	let sink = Sink::default();
+	let _bridge = Bridge::new(
+		&pipe,
+		{
+			let sink = sink.clone();
+			let pipe = pipe.clone();
+			move || {
+				connect_client(&pipe).write_all(b"up")?;
+				Ok(sink)
+			}
+		},
+		Sink::close,
+	)
+	.expect("bridge");
+
+	assert_channel_closed_and_pipe_gone(&sink, &pipe);
+	assert_eq!(sink.bytes(), b"up");
+}
+
+#[test]
+fn client_that_wrote_nothing_is_skipped() {
+	let pipe = pipe_name("core_silent_client", std::process::id() as usize);
+	let sink = Sink::default();
+	let bridge = Bridge::new(
+		&pipe,
+		{
+			let sink = sink.clone();
+			move || Ok(sink)
+		},
+		Sink::close,
+	)
+	.expect("bridge");
+
+	let silent = connect_client(&pipe);
+	assert!(wait_until(|| bridge.send(b"down").is_ok()), "the client was never accepted");
+	drop(silent);
+
+	let mut client = connect_client(&pipe);
+	client.write_all(b"up").expect("client write");
+	assert!(wait_until(|| sink.bytes() == b"up"), "got {:?}", sink.bytes());
+	assert_eq!(sink.closes(), 0);
+}
+
+#[test]
+fn stalled_client_that_wrote_nothing_closes_channel() {
+	let pipe = pipe_name("core_stalled_client", std::process::id() as usize);
+	let sink = Sink::default();
+	let bridge = Bridge::new(
+		&pipe,
+		{
+			let sink = sink.clone();
+			move || Ok(sink)
+		},
+		Sink::close,
+	)
+	.expect("bridge");
+
+	let _client = connect_client(&pipe);
+	let chunk = vec![0u8; 64 * 1024];
+	assert!(wait_until(|| bridge.send(chunk.as_slice()).is_ok()), "the client was never accepted");
+	let start = Instant::now();
+	while bridge.send(chunk.as_slice()).is_ok() {
+		assert!(start.elapsed() < DEADLINE, "the client was never disconnected");
+	}
 	assert_channel_closed_and_pipe_gone(&sink, &pipe);
 }
 

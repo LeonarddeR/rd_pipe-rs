@@ -31,9 +31,9 @@ Unit tests cover the following modules. The registry writes in `crates/rd_pipe_c
 
 ### 6. Core Integration Tests (`crates/rd_pipe_core/tests/`)
 
-**`crates/rd_pipe_core/tests/bridge.rs`** drives a `Bridge` with an in-memory channel writer and a real named-pipe client: `send` without a client reports `is_not_connected()`; data flows both ways, and a client disconnect closes the channel and removes the pipe, also when the client is gone before it is accepted. Each client write is one channel write, also when the message is larger than the read buffer.
+**`crates/rd_pipe_core/tests/bridge.rs`** drives a `Bridge` with an in-memory channel writer and a real named-pipe client: `send` without a client reports `is_not_connected()`; data flows both ways, and a client disconnect closes the channel and removes the pipe. A client that leaves without writing anything is skipped, also when it is gone before it is accepted. What such an early client did write still arrives. A stalled client closes the channel even when it wrote nothing. Each client write is one channel write, also when the message is larger than the read buffer.
 
-**`crates/rd_pipe_core/tests/bridge_mock.rs`** drives a `Bridge::new_mocked` bridge through `MockCtrl`, behind the `test-util` feature. It injects the failures a real pipe rarely shows: a failed client connect is retried, and a client disconnect, a failed read and a short or failed write each disconnect the client and close the channel once. Closing the bridge with a client connected does not close the channel again. The `mock` module's unit tests check that the mocked pipe acts like a named pipe: data a client writes before it is accepted survives the accept, a client that closed before it is accepted fails the accept with `ERROR_NO_DATA`, and a bridge disconnect discards data the client has not read. A client still waiting to be accepted keeps its state across a bridge disconnect. When the instance closes, the connection ends, and the client can still read data already sent to it. Run them with `cargo test --all-features`.
+**`crates/rd_pipe_core/tests/bridge_mock.rs`** drives a `Bridge::new_mocked` bridge through `MockCtrl`, behind the `test-util` feature. It injects the failures a real pipe rarely shows: a failed client connect closes the channel, and a client disconnect, a failed read and a short or failed write each disconnect the client and close the channel once. Closing the bridge with a client connected does not close the channel again. The `mock` module's unit tests check that the mocked pipe acts like a named pipe: data a client writes before it is accepted survives the accept, a client that closed before it is accepted fails the first read with `ERROR_BROKEN_PIPE`, and a bridge disconnect discards data the client has not read. A client still waiting to be accepted keeps its state across a bridge disconnect. When the instance closes, the connection ends, and the client can still read data already sent to it. Run them with `cargo test --all-features`.
 
 ### 7. DLL Integration Tests (`crates/rd_pipe_ffi/tests/`)
 
@@ -263,10 +263,10 @@ Current test coverage by module:
 - `registration.rs`: unit tests (flag parsing)
 - `class_factory.rs`: unit tests (LockServer)
 
-**Total**: 26 unit tests + 41 integration tests covering core functionality and end-to-end COM/pipe lifecycle
+**Total**: 26 unit tests + 44 integration tests covering core functionality and end-to-end COM/pipe lifecycle
 
-- `crates/rd_pipe_core/tests/bridge.rs`: 7 integration tests (no client, failing channel writer, data both ways until the client disconnects, client gone before it is accepted, writer flush, message boundaries, large message)
-- `crates/rd_pipe_core/tests/bridge_mock.rs`: 6 integration tests (connect retry, client disconnect, short write, write failure, read failure, close)
+- `crates/rd_pipe_core/tests/bridge.rs`: 10 integration tests (no client, failing channel writer, data both ways until the client disconnects, client gone before it is accepted with and without a message, client that writes nothing, stalled client, writer flush, message boundaries, large message)
+- `crates/rd_pipe_core/tests/bridge_mock.rs`: 6 integration tests (connect failure, client disconnect, short write, write failure, read failure, close)
 - `crates/rd_pipe_ffi/tests/dll_smoke.rs`: 9 integration tests (DLL load, exports, bad CLSID/IID, `VirtualChannelGetInstance` count and rejections, FakeVirtualChannel smoke, HkcuOverride smoke)
 - `crates/rd_pipe_ffi/tests/dvc_emulation.rs`: 18 integration tests (full plugin lifecycle scenarios)
 - `crates/rd_pipe_ffi/tests/ironrdp.rs`: 1 integration test (IronRDP's plugin loader)

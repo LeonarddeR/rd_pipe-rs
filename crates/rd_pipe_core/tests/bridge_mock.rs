@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{DEADLINE, Sink, wait_until};
+use common::{Sink, wait_until};
 use rd_pipe_core::{Bridge, MockCtrl};
 
 fn mocked_bridge() -> (Bridge, MockCtrl, Sink) {
@@ -29,14 +29,11 @@ fn connected_bridge() -> (Bridge, MockCtrl, Sink) {
 }
 
 #[test]
-fn connect_error_is_retried() {
-	let (bridge, ctrl, sink) = mocked_bridge();
+fn connect_error_closes_channel() {
+	let (_bridge, ctrl, sink) = mocked_bridge();
 	ctrl.fail_next_connect();
-	ctrl.connect();
-	ctrl.write(b"up");
-	assert!(wait_until(|| sink.bytes() == b"up"), "got {:?}", sink.bytes());
-	bridge.send(b"down").expect("send");
-	assert_eq!(ctrl.read(DEADLINE), b"down");
+	assert!(wait_until(|| sink.is_released()), "the bridge still holds the channel");
+	assert_eq!(sink.closes(), 1);
 }
 
 /// Applies `end` to a connected bridge, then checks that the client is

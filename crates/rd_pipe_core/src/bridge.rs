@@ -49,9 +49,6 @@ const WRITE_QUEUE_MAX_CHUNKS: usize = 65536;
 /// client before the in-flight write is cancelled.
 const DRAIN_TIMEOUT_MS: u32 = 2000;
 
-/// Delay before the pump retries a failed client connect, in milliseconds.
-const CONNECT_RETRY_MS: u32 = 100;
-
 /// Returns the named-pipe path for a channel; `id` tells channels with the same name apart.
 #[must_use]
 pub fn pipe_name(channel: &str, id: usize) -> String {
@@ -126,7 +123,8 @@ where
 }
 
 /// Waits for a pipe client on the instance. `ERROR_PIPE_CONNECTED` means the
-/// client beat us to it and never pends the OVERLAPPED, so it maps to a
+/// client beat us to it, and `ERROR_NO_DATA` that it has also left again; what
+/// it wrote is still readable. Both never pend the OVERLAPPED, so they map to a
 /// synchronous completion.
 fn connect_pipe(handle: &OwnedHandle, shutdown: &Shutdown, op_event: &OwnedHandle) -> PipeIo {
 	run_pipe_op(handle, shutdown, op_event, |h, ov| {
@@ -136,6 +134,10 @@ fn connect_pipe(handle: &OwnedHandle, shutdown: &Shutdown, op_event: &OwnedHandl
 			Ok(()) => Ok(0),
 			Err(e) if e.code() == WIN32_ERROR(ERROR_PIPE_CONNECTED as u32).into() => {
 				event!(name: "pipe.connect.early", Level::TRACE, "pipe client connected before ConnectNamedPipe");
+				Ok(0)
+			}
+			Err(e) if e.code() == WIN32_ERROR(ERROR_NO_DATA as u32).into() => {
+				event!(name: "pipe.connect.gone", Level::TRACE, "pipe client left before ConnectNamedPipe");
 				Ok(0)
 			}
 			Err(e) => Err(e),
@@ -265,7 +267,8 @@ impl Pipe {
 /// serves one pipe client. Each message the client writes goes to the channel
 /// writer; data passed to [`Bridge::send`] goes to the client. When the client
 /// is gone or a channel write fails while the channel is open, the bridge
-/// closes the pipe instance and then the channel.
+/// closes the pipe instance and then the channel. A client that leaves without
+/// writing a message does not count: the bridge waits for the next one.
 ///
 /// The pipe instance is owned by the pump and writer threads, not by the
 /// bridge, so it closes as soon as those threads exit. After
@@ -289,9 +292,9 @@ impl Bridge {
 	/// `new` returns once the pump has its writer.
 	///
 	/// `close` closes the channel. It receives the channel writer and runs at
-	/// most once, on the pump thread, when the client is gone or a channel write
-	/// failed while the channel is open. The pipe instance is closed by then,
-	/// and `close` may call [`Bridge::close`].
+	/// most once, on the pump thread, when the client is gone, or accepting it
+	/// or a channel write failed, while the channel is open. The pipe instance
+	/// is closed by then, and `close` may call [`Bridge::close`].
 	///
 	/// # Errors
 	///
@@ -517,9 +520,10 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 	})
 }
 
-/// Serves one pipe client for one channel. Runs on a dedicated thread; owns
-/// the pipe instance (shared with the writer thread). When the client is gone
-/// or a channel write failed while the channel is open, the pump closes the
+/// Serves one pipe client for one channel, skipping clients that leave without
+/// writing a message. Runs on a dedicated thread; owns the pipe instance
+/// (shared with the writer thread). When the client is gone, or an accept or a
+/// channel write failed, while the channel is open, the pump closes the
 /// instance and passes the channel writer to `close`. On channel close
 /// (shutdown) the pump returns without disconnecting: the last handle
 /// references drop, the instance closes, and a still-connected client observes
@@ -564,8 +568,10 @@ fn run_pipe_pump<W, F, C>(
 	};
 	let _ = ready.send(Ok(()));
 	drop(ready);
-	if accept_client(&pipe, &shutdown, &op_event) {
-		serve_client(&pipe, &writer_slot, &mut channel, &shutdown, &op_event, &addr);
+	while accept_client(&pipe, &shutdown, &op_event) {
+		if !serve_client(&pipe, &writer_slot, &mut channel, &shutdown, &op_event, &addr) {
+			break;
+		}
 	}
 	// Closes the pipe instance.
 	drop(pipe);
@@ -576,44 +582,33 @@ fn run_pipe_pump<W, F, C>(
 	event!(name: "pump.run.exit", Level::TRACE, "pipe pump exiting");
 }
 
-/// Waits for the pipe client, retrying failed accepts. Returns false on shutdown
-/// or when the client is already gone.
+/// Waits for a pipe client. Returns false on shutdown or when the accept fails.
 fn accept_client(pipe: &Pipe, shutdown: &Shutdown, op_event: &OwnedHandle) -> bool {
-	while !shutdown.is_signalled() {
-		event!(name: "pump.accept.start", Level::TRACE, "waiting for pipe client");
-		match pipe.connect(shutdown, op_event) {
-			PipeIo::Done(_) => {
-				event!(name: "pump.accept.success", Level::TRACE, "pipe client connected");
-				return true;
-			}
-			PipeIo::Shutdown => {
-				event!(name: "pump.accept.shutdown", Level::TRACE, "shutdown while waiting for pipe client");
-				return false;
-			}
-			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_NO_DATA as u32).into() => {
-				event!(name: "pump.accept.client_closed", Level::INFO, "pipe closed by client before accept");
-				return false;
-			}
-			PipeIo::Failed(e) => {
-				event!(
-					name: "pump.accept.failure", Level::ERROR,
-					error.message = %e,
-					"accepting pipe client failed: {{error.message}}"
-				);
-				pipe.disconnect("connect retry");
-				if shutdown.wait(CONNECT_RETRY_MS) {
-					event!(name: "pump.accept.retry_shutdown", Level::TRACE, "shutdown during accept retry delay");
-					return false;
-				}
-			}
+	event!(name: "pump.accept.start", Level::TRACE, "waiting for pipe client");
+	match pipe.connect(shutdown, op_event) {
+		PipeIo::Done(_) => {
+			event!(name: "pump.accept.success", Level::TRACE, "pipe client connected");
+			true
+		}
+		PipeIo::Shutdown => {
+			event!(name: "pump.accept.shutdown", Level::TRACE, "shutdown while waiting for pipe client");
+			false
+		}
+		PipeIo::Failed(e) => {
+			event!(
+				name: "pump.accept.failure", Level::ERROR,
+				error.message = %e,
+				"accepting pipe client failed: {{error.message}}"
+			);
+			false
 		}
 	}
-	false
 }
 
 /// Bridges the connected pipe client to `channel` until the client is gone, a
 /// channel write fails or the channel closes. The writer thread has exited on
-/// return.
+/// return. Returns whether the client left without writing a message, which
+/// leaves the instance ready for the next client.
 fn serve_client<W: Write>(
 	pipe: &Arc<Pipe>,
 	writer_slot: &Mutex<Option<WriterQueue>>,
@@ -621,7 +616,7 @@ fn serve_client<W: Write>(
 	shutdown: &Shutdown,
 	op_event: &OwnedHandle,
 	addr: &str,
-) {
+) -> bool {
 	let (writer_kill, writer_done) = match (Shutdown::new(), Shutdown::new()) {
 		(Ok(k), Ok(d)) => (Arc::new(k), Arc::new(d)),
 		(Err(e), _) | (_, Err(e)) => {
@@ -630,7 +625,7 @@ fn serve_client<W: Write>(
 				error.message = %e,
 				"creating writer control events failed: {{error.message}}"
 			);
-			return;
+			return false;
 		}
 	};
 	let (sender, receiver) = mpsc::channel();
@@ -639,7 +634,7 @@ fn serve_client<W: Write>(
 	let mut slot = writer_slot.lock();
 	if shutdown.is_signalled() {
 		event!(name: "pump.writer_register.shutdown", Level::TRACE, "shutdown before writer registration");
-		return;
+		return false;
 	}
 	*slot = Some(WriterQueue {
 		sender,
@@ -665,14 +660,14 @@ fn serve_client<W: Write>(
 					"spawning pipe writer thread failed: {{error.message}}"
 				);
 				writer_slot.lock().take();
-				return;
+				return false;
 			}
 		}
 	};
 
-	let channel_failed = pump_reads(pipe, channel, shutdown, op_event).is_err();
+	let end = pump_reads(pipe, channel, shutdown, op_event);
 
-	let graceful = channel_failed || shutdown.is_signalled();
+	let graceful = end == ReadEnd::ChannelGone || shutdown.is_signalled();
 	// The slot holds the only sender; taking it here, before any wait on
 	// the writer, is what lets the writer's recv loop end.
 	writer_slot.lock().take();
@@ -687,17 +682,30 @@ fn serve_client<W: Write>(
 		pipe.disconnect("teardown");
 	}
 	join_writer(writer_thread);
+	end == ReadEnd::ClientLeftSilently && !graceful
 }
 
-/// Forwards what the pipe client writes to `channel` until the client is gone
-/// or the channel closes. Returns the error of a failed channel write.
+/// Why the pump stopped reading from the pipe client.
+#[derive(Debug, PartialEq, Eq)]
+enum ReadEnd {
+	/// The client closed the pipe without writing a message.
+	ClientLeftSilently,
+	/// The client is gone after writing a message, was disconnected, or a read failed.
+	ClientGone,
+	/// The channel closed or a write to it failed.
+	ChannelGone,
+}
+
+/// Forwards what the pipe client writes to `channel` until the client is gone,
+/// a channel write fails or the channel closes.
 fn pump_reads<W: Write>(
 	pipe: &Pipe,
 	channel: &mut W,
 	shutdown: &Shutdown,
 	op_event: &OwnedHandle,
-) -> io::Result<()> {
+) -> ReadEnd {
 	let mut buf = vec![0u8; PIPE_BUFFER_SIZE as usize];
+	let mut silent = true;
 	event!(name: "pump.read.start", Level::TRACE, "starting pipe read loop");
 	while !shutdown.is_signalled() {
 		match pipe.read(shutdown, op_event, &mut buf) {
@@ -706,15 +714,16 @@ fn pump_reads<W: Write>(
 			}
 			PipeIo::Done(n) => {
 				event!(name: "pump.read.success", Level::TRACE, pipe.bytes = n, "read {{pipe.bytes}} bytes from pipe");
-				channel.write_all(&buf[..n as usize]).and_then(|()| channel.flush()).inspect_err(
-					|e| {
-						event!(
-							name: "channel.write.failure", Level::ERROR,
-							error.message = %e,
-							"writing to channel failed: {{error.message}}"
-						);
-					},
-				)?;
+				silent = false;
+				if let Err(e) = channel.write_all(&buf[..n as usize]).and_then(|()| channel.flush())
+				{
+					event!(
+						name: "channel.write.failure", Level::ERROR,
+						error.message = %e,
+						"writing to channel failed: {{error.message}}"
+					);
+					return ReadEnd::ChannelGone;
+				}
 				event!(
 					name: "channel.write.success", Level::TRACE,
 					channel.bytes = n,
@@ -738,11 +747,16 @@ fn pump_reads<W: Write>(
 						"reading from pipe client failed: {{error.message}}"
 					);
 				}
-				break;
+				let closed = e.code() == WIN32_ERROR(ERROR_BROKEN_PIPE as u32).into();
+				return if silent && closed {
+					ReadEnd::ClientLeftSilently
+				} else {
+					ReadEnd::ClientGone
+				};
 			}
 		}
 	}
-	Ok(())
+	ReadEnd::ChannelGone
 }
 
 /// Signals a `Shutdown` when dropped; covers panic and early-return exits.

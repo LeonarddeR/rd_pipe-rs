@@ -165,9 +165,6 @@ impl Pipe {
 				return failed(ERROR_GEN_FAILURE);
 			}
 			if std::mem::take(&mut state.client_waiting) {
-				if state.client_closed {
-					return failed(ERROR_NO_DATA as u32);
-				}
 				state.connected = true;
 				return PipeIo::Done(0);
 			}
@@ -256,14 +253,15 @@ mod tests {
 	}
 
 	#[test]
-	fn client_closed_before_accept_fails_accept() {
+	fn client_closed_before_accept_fails_read() {
 		let (pipe, ctrl) = super::pipe();
 		let shutdown = Shutdown::new().expect("shutdown event");
 		ctrl.connect();
 		ctrl.disconnect();
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
 		assert!(matches!(
-			pipe.connect(&shutdown),
-			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_NO_DATA as u32).into()
+			pipe.read(&shutdown, &mut [0u8; 8]),
+			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_BROKEN_PIPE as u32).into()
 		));
 	}
 
@@ -276,9 +274,10 @@ mod tests {
 		ctrl.fail_next_connect();
 		assert!(matches!(pipe.connect(&shutdown), PipeIo::Failed(_)));
 		pipe.disconnect();
+		assert!(matches!(pipe.connect(&shutdown), PipeIo::Done(_)));
 		assert!(matches!(
-			pipe.connect(&shutdown),
-			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_NO_DATA as u32).into()
+			pipe.read(&shutdown, &mut [0u8; 8]),
+			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_BROKEN_PIPE as u32).into()
 		));
 	}
 

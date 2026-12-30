@@ -18,7 +18,7 @@
 //! Each message the client writes goes to the channel writer, and bytes passed
 //! to [`Bridge::send`] go to the client. When the client is gone or a channel
 //! write fails while the channel is open, the bridge closes the pipe and then
-//! the channel.
+//! the channel. A client that leaves without writing a message does not count.
 //!
 //! [`pipe_name`] builds the pipe path. The pipe accepts only the logon session
 //! of the current process token. Pipe I/O is overlapped Win32 I/O on two

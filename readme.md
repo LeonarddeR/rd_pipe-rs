@@ -30,7 +30,7 @@ The pipe ACL is built from the caller's logon SID, so only the interactive user 
 
 - The pipe is a message-type pipe. Each write by the pipe client becomes one message on the channel.
 - RD Pipe adds nothing of its own to the channel or the pipe.
-- Each channel serves a single pipe client. If that client disconnects, or stops reading while more than 4 MiB is queued for it, RD Pipe closes both the pipe and the channel.
+- Each channel serves a single pipe client. If that client disconnects, or stops reading while more than 4 MiB is queued for it, RD Pipe closes both the pipe and the channel. If a client leaves without writing anything, the pipe waits for the next one. A program that only checks whether the pipe exists does not end the channel.
 - After the channel closes, the pipe client can still read the data received so far before it reaches the end of the pipe.
 
 ## Building from source
