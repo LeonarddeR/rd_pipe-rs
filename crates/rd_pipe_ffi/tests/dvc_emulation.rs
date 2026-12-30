@@ -11,7 +11,7 @@ use serial_test::serial;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows_core::{Interface, WIN32_ERROR};
+use windows_core::{AgileReference, Interface, WIN32_ERROR};
 
 /// Calls the plugin's `Initialize` with `mgr`.
 fn initialize(plugin: &IWTSPlugin, mgr: &IWTSVirtualChannelManager) -> windows_core::Result<()> {
@@ -121,23 +121,8 @@ fn wait_until(deadline: Duration, mut pred: impl FnMut() -> bool) -> bool {
 	}
 }
 
-/// Wait for the plugin's first channel write after a client connects (XON),
-/// which also means the pipe writer is registered.
-fn wait_for_xon(chan_state: &common::FakeChannelState) {
-	assert!(
-		wait_until(Duration::from_secs(5), || !chan_state.snapshot_writes().is_empty()),
-		"timed out waiting for XON"
-	);
-}
-
-/// Wait for XOFF (0x13) to appear among the channel writes.
-fn wait_for_xoff(chan_state: &common::FakeChannelState) {
-	assert!(
-		wait_until(Duration::from_secs(5), || chan_state.flat_writes().contains(&0x13u8)),
-		"XOFF never written; got {:?}",
-		chan_state.flat_writes()
-	);
-}
+/// First message the test client writes.
+const FIRST_MESSAGE: &[u8] = b"first";
 
 /// Everything the single-channel lifecycle tests share: registry override,
 /// loaded plugin, an initialized "`RdPipeTest`" channel and its callback.
@@ -164,6 +149,7 @@ fn setup_channel() -> ChannelFixture {
 	let listener_cb = get_listener_cb(&mgr_state, "RdPipeTest");
 	let (channel_iface, chan_state) = common::FakeVirtualChannel::new();
 	let chan_cb = common::trigger_new_channel(&listener_cb, &channel_iface);
+	*chan_state.callback.lock() = Some(AgileReference::new(&chan_cb).expect("agile callback"));
 	let addr = common::channel_addr(&channel_iface);
 
 	ChannelFixture {
@@ -177,11 +163,30 @@ fn setup_channel() -> ChannelFixture {
 }
 
 impl ChannelFixture {
-	/// Connects a pipe client and returns it once the plugin has written XON.
-	fn connect_client_and_wait_for_xon(&self) -> std::fs::File {
-		let client = common::connect_pipe_client("RdPipeTest", self.addr, Duration::from_secs(5));
-		wait_for_xon(&self.chan_state);
+	/// Connects a pipe client and returns it once [`FIRST_MESSAGE`] has arrived
+	/// on the channel, which also means the pipe writer is registered.
+	fn connect_client(&self) -> std::fs::File {
+		let mut client =
+			common::connect_pipe_client("RdPipeTest", self.addr, Duration::from_secs(5));
+		client.write_all(FIRST_MESSAGE).expect("pipe write");
+		assert!(
+			wait_until(Duration::from_secs(5), || !self.chan_state.snapshot_writes().is_empty()),
+			"the first message never arrived on the channel"
+		);
 		client
+	}
+
+	/// Waits for the plugin to close the channel, then checks that the pipe is gone.
+	fn assert_channel_closed_and_pipe_gone(&self) {
+		assert!(
+			wait_until(Duration::from_secs(5), || {
+				self.chan_state.closed.load(std::sync::atomic::Ordering::SeqCst)
+			}),
+			"the plugin never closed the channel"
+		);
+		let gone = std::fs::File::open(common::pipe_address("RdPipeTest", self.addr))
+			.expect_err("the pipe still exists");
+		assert_eq!(gone.kind(), std::io::ErrorKind::NotFound, "unexpected error: {gone}");
 	}
 }
 
@@ -198,7 +203,7 @@ fn new_channel_connection_opens_named_pipe() {
 #[serial]
 fn channel_to_pipe_round_trip() {
 	let fx = setup_channel();
-	let client = fx.connect_client_and_wait_for_xon();
+	let client = fx.connect_client();
 
 	// Push data via OnDataReceived -> plugin writes to pipe -> client reads.
 	let payload = b"world";
@@ -213,39 +218,26 @@ fn channel_to_pipe_round_trip() {
 
 #[test]
 #[serial]
-fn pipe_close_writes_xoff_to_channel() {
+fn pipe_client_disconnect_closes_channel() {
 	let fx = setup_channel();
-	let client = fx.connect_client_and_wait_for_xon();
+	let client = fx.connect_client();
 
-	// Drop client -> plugin read fails -> writes XOFF (0x13).
 	drop(client);
-	wait_for_xoff(&fx.chan_state);
-
-	on_close(&fx.chan_cb).expect("OnClose");
+	fx.assert_channel_closed_and_pipe_gone();
 }
 
 #[test]
 #[serial]
 fn pipe_to_channel_round_trip() {
 	let fx = setup_channel();
-	let mut client = fx.connect_client_and_wait_for_xon();
+	let mut client = fx.connect_client();
 
-	let first_writes = fx.chan_state.snapshot_writes();
-	assert_eq!(first_writes[0], vec![0x11u8], "first write must be XON");
-
-	// Write payload to pipe; assert it arrives on the channel.
 	client.write_all(b"hello").expect("pipe write");
-	client.flush().expect("pipe flush");
-
 	assert!(
-		wait_until(Duration::from_secs(5), || {
-			let flat = fx.chan_state.flat_writes();
-			// flat[0] is XON; rest should accumulate "hello".
-			flat.len() > b"hello".len() && &flat[1..=b"hello".len()] == b"hello"
-		}),
-		"payload never arrived on channel; got {:?}",
-		fx.chan_state.flat_writes()
+		wait_until(Duration::from_secs(5), || fx.chan_state.snapshot_writes().len() >= 2),
+		"payload never arrived on channel"
 	);
+	assert_eq!(fx.chan_state.snapshot_writes(), [FIRST_MESSAGE, b"hello"]);
 
 	on_close(&fx.chan_cb).expect("OnClose");
 }
@@ -337,62 +329,17 @@ fn multiple_channels_produce_multiple_listeners() {
 	drop(plugin);
 }
 
-/// After a client disconnects, the plugin keeps the pipe name claimed
-/// (same instance disconnected and reused), so a second client can connect
-/// and the channel pump keeps working — in both directions.
-#[test]
-#[serial]
-#[expect(clippy::naive_bytecount, reason = "counts XON bytes in a short test buffer")]
-fn pipe_client_can_reconnect_after_disconnect() {
-	let fx = setup_channel();
-	let client = fx.connect_client_and_wait_for_xon();
-
-	// Disconnect and wait for XOFF so the plugin has observed it.
-	drop(client);
-	wait_for_xoff(&fx.chan_state);
-
-	// Second client connects to the same, still-claimed pipe name.
-	let mut client2 = common::connect_pipe_client("RdPipeTest", fx.addr, Duration::from_secs(5));
-
-	// Wait for the second XON.
-	assert!(
-		wait_until(Duration::from_secs(5), || {
-			fx.chan_state.flat_writes().iter().filter(|&&b| b == 0x11u8).count() >= 2
-		}),
-		"second XON never written; got {:?}",
-		fx.chan_state.flat_writes()
-	);
-
-	// Pipe -> channel still pumps after the reconnect.
-	client2.write_all(b"again").expect("pipe write");
-	client2.flush().expect("pipe flush");
-	assert!(
-		wait_until(Duration::from_secs(5), || {
-			fx.chan_state.flat_writes().windows(b"again".len()).any(|w| w == b"again")
-		}),
-		"payload never arrived on channel after reconnect; got {:?}",
-		fx.chan_state.flat_writes()
-	);
-
-	// Channel -> pipe still pumps after the reconnect.
-	on_data_received(&fx.chan_cb, b"back").expect("OnDataReceived after reconnect");
-	let got = common::read_exact_with_timeout(&client2, 4, Duration::from_secs(5))
-		.expect("read after reconnect");
-	assert_eq!(&got, b"back");
-
-	on_close(&fx.chan_cb).expect("OnClose");
-}
-
 /// A pipe client that stops reading must never block the RDS callback
 /// thread: `OnDataReceived` queues without blocking and, once the queued
-/// backlog exceeds its budget, disconnects the stalled client.
+/// backlog exceeds its budget, disconnects the stalled client and closes
+/// the channel.
 #[test]
 #[serial]
 fn stalled_client_disconnected_at_cap() {
 	let fx = setup_channel();
 
 	// Client connects and never reads.
-	let client = fx.connect_client_and_wait_for_xon();
+	let client = fx.connect_client();
 
 	// Flood the channel with max-size chunks. Every call must return
 	// promptly; once the backlog budget trips, the plugin disconnects the
@@ -418,14 +365,11 @@ fn stalled_client_disconnected_at_cap() {
 	}
 	assert!(disconnected, "stalled client was never disconnected");
 
-	// The plugin observed the disconnect: XOFF went to the channel.
-	wait_for_xoff(&fx.chan_state);
+	fx.assert_channel_closed_and_pipe_gone();
 
 	// The stalled client's connection is dead.
 	let read_result = common::read_exact_with_timeout(&client, 1, Duration::from_secs(5));
 	assert!(read_result.is_err(), "expected read failure on disconnected client");
-
-	on_close(&fx.chan_cb).expect("OnClose");
 }
 
 /// A single chunk larger than the pipe buffer is forwarded intact: the DVC
@@ -436,7 +380,7 @@ fn stalled_client_disconnected_at_cap() {
 #[serial]
 fn oversized_chunk_forwarded() {
 	let fx = setup_channel();
-	let client = fx.connect_client_and_wait_for_xon();
+	let client = fx.connect_client();
 
 	let oversized: Vec<u8> = (0..256 * 1024).map(|i| u8::try_from(i % 256).unwrap()).collect();
 	on_data_received(&fx.chan_cb, &oversized).expect("OnDataReceived for oversized chunk");
@@ -463,7 +407,7 @@ fn on_close_with_stalled_client_severs_after_drain_timeout() {
 	let fx = setup_channel();
 
 	// Client connects and never reads.
-	let mut client = fx.connect_client_and_wait_for_xon();
+	let mut client = fx.connect_client();
 
 	// Two max-size chunks: the first fills the outbound pipe buffer, the
 	// second parks the writer thread in a pending overlapped write.
@@ -500,8 +444,9 @@ fn on_close_with_stalled_client_severs_after_drain_timeout() {
 #[serial]
 fn dropping_callback_without_onclose_closes_pipe() {
 	let fx = setup_channel();
-	let client = fx.connect_client_and_wait_for_xon();
+	let client = fx.connect_client();
 
+	fx.chan_state.callback.lock().take();
 	drop(fx.chan_cb);
 
 	let eof = common::read_exact_with_timeout(&client, 1, Duration::from_secs(5))
@@ -518,7 +463,7 @@ fn on_close_drains_queued_data_to_reading_client() {
 	let fx = setup_channel();
 
 	// No reads yet: the first chunk fills the pipe buffer, the rest queue.
-	let client = fx.connect_client_and_wait_for_xon();
+	let client = fx.connect_client();
 
 	let total = 3 * 64 * 1024;
 	let payload: Vec<u8> = (0..total).map(|i| u8::try_from(i % 251).unwrap()).collect();
@@ -547,7 +492,7 @@ fn many_small_chunks_below_budget_not_disconnected() {
 
 	// Client connects and never reads: ~655 chunks land in the pipe buffer,
 	// the rest queue (~134 KiB, far under the byte budget).
-	let _client = fx.connect_client_and_wait_for_xon();
+	let _client = fx.connect_client();
 
 	let chunk = [0x5Au8; 100];
 	for i in 0..2000 {
@@ -560,12 +505,12 @@ fn many_small_chunks_below_budget_not_disconnected() {
 
 /// A channel whose `Write` starts failing (transport died before `OnClose`)
 /// must tear down like a close: the connected client observes a graceful
-/// end-of-pipe, not a forced disconnect.
+/// end-of-pipe, not a forced disconnect. The plugin then closes the channel.
 #[test]
 #[serial]
 fn channel_write_failure_closes_pipe_gracefully() {
 	let fx = setup_channel();
-	let mut client = fx.connect_client_and_wait_for_xon();
+	let mut client = fx.connect_client();
 
 	fx.chan_state.fail_writes.store(true, std::sync::atomic::Ordering::SeqCst);
 	client.write_all(b"boom").expect("pipe write");
@@ -577,6 +522,8 @@ fn channel_write_failure_closes_pipe_gracefully() {
 		.expect_err("expected end-of-pipe");
 	assert_ne!(err.raw_os_error(), Some(233), "client saw a forced disconnect: {err:?}");
 	assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "expected graceful EOF, got {err:?}");
+	drop(client);
+	fx.assert_channel_closed_and_pipe_gone();
 }
 
 /// Regression test for issue #57: `OnClose` must terminate the reader
@@ -588,7 +535,7 @@ fn channel_write_failure_closes_pipe_gracefully() {
 #[serial]
 fn on_close_terminates_reader_cooperatively_while_client_connected() {
 	let fx = setup_channel();
-	let _client = fx.connect_client_and_wait_for_xon();
+	let _client = fx.connect_client();
 
 	// Cooperative shutdown: OnClose while the client is still connected.
 	on_close(&fx.chan_cb).expect("OnClose");

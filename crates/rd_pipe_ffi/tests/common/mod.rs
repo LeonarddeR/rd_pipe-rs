@@ -156,6 +156,8 @@ use windows_core::{AgileReference, PCSTR, implement};
 pub struct FakeChannelState {
 	pub writes: Mutex<Vec<Vec<u8>>>,
 	pub closed: AtomicBool,
+	/// Callback that `Close` reports to.
+	pub callback: Mutex<Option<AgileReference<IWTSVirtualChannelCallback>>>,
 	/// When set, every `Write` fails with `E_FAIL`.
 	pub fail_writes: AtomicBool,
 }
@@ -164,14 +166,10 @@ impl FakeChannelState {
 	pub fn snapshot_writes(&self) -> Vec<Vec<u8>> {
 		self.writes.lock().clone()
 	}
-
-	pub fn flat_writes(&self) -> Vec<u8> {
-		self.writes.lock().iter().flatten().copied().collect()
-	}
 }
 
-/// Fake `IWTSVirtualChannel` that captures every `Write` payload and
-/// records `Close` — no real RDS session involved.
+/// Fake `IWTSVirtualChannel` that captures every `Write` payload. The first
+/// `Close` calls `OnClose` on the callback. No real RDS session is involved.
 #[derive(Debug)]
 #[implement(IWTSVirtualChannel)]
 pub struct FakeVirtualChannel {
@@ -204,8 +202,17 @@ impl IWTSVirtualChannel_Impl for FakeVirtualChannel_Impl {
 	}
 
 	fn Close(&self) -> HRESULT {
-		self.state.closed.store(true, Ordering::SeqCst);
-		S_OK
+		if self.state.closed.swap(true, Ordering::SeqCst) {
+			return E_UNEXPECTED;
+		}
+		let Some(callback) = self.state.callback.lock().take() else {
+			return S_OK;
+		};
+		match callback.resolve() {
+			// SAFETY: `callback` is a live channel callback.
+			Ok(callback) => unsafe { callback.OnClose() },
+			Err(e) => e.code(),
+		}
 	}
 }
 

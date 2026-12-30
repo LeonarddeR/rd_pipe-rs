@@ -145,5 +145,5 @@ fn fake_virtual_channel_records_writes() {
 	unsafe { chan.Write(u32::try_from(payload.len()).unwrap(), payload.as_ptr().cast_mut(), None) }
 		.ok()
 		.unwrap();
-	assert_eq!(state.flat_writes(), b"abc");
+	assert_eq!(state.snapshot_writes(), [payload]);
 }

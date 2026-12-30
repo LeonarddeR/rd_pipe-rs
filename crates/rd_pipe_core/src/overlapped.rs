@@ -176,7 +176,7 @@ where
 pub(crate) mod test_util {
 	use crate::bindings::Windows::Win32::{
 		CreateNamedPipeW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
-		PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+		PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT,
 	};
 	use std::os::windows::io::{HandleOrInvalid, OwnedHandle};
 	use windows_core::{Error, HSTRING};
@@ -187,7 +187,7 @@ pub(crate) mod test_util {
 			CreateNamedPipeW(
 				&HSTRING::from(addr),
 				(FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_ACCESS_DUPLEX) as u32,
-				(PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT) as u32,
+				(PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT) as u32,
 				1,
 				65536,
 				65536,

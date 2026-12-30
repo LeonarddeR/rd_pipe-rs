@@ -14,15 +14,15 @@
 
 //! Bridges Remote Desktop dynamic virtual channels to named pipes.
 //!
-//! A [`Bridge`] serves one named-pipe instance for one open dynamic virtual
-//! channel. Bytes a pipe client writes go to the channel writer, and bytes
-//! passed to [`Bridge::send`] go to the pipe client. The bridge writes XON
-//! (`0x11`) to the channel when a client connects and XOFF (`0x13`) when the
-//! client disconnects while the channel is open.
+//! A [`Bridge`] serves one pipe client for one open dynamic virtual channel.
+//! Each message the client writes goes to the channel writer, and bytes passed
+//! to [`Bridge::send`] go to the client. When the client is gone or a channel
+//! write fails while the channel is open, the bridge closes the pipe and then
+//! the channel. A client that leaves without writing a message does not count.
 //!
 //! [`pipe_name`] builds the pipe path. The pipe accepts only the logon session
 //! of the current process token. Pipe I/O is overlapped Win32 I/O on two
-//! threads per bridge: a pump that accepts clients and reads from them, and a
+//! threads per bridge: a pump that accepts the client and reads from it, and a
 //! writer that drains queued channel data into the pipe.
 //!
 //! [`registration`] adds and removes the COM, Remote Desktop client and Citrix
@@ -35,7 +35,7 @@
 //!
 //! # fn main() -> Result<(), rd_pipe_core::Error> {
 //! let pipe = pipe_name("Example", 1);
-//! let bridge = Bridge::new(&pipe, || Ok(std::io::sink()))?;
+//! let bridge = Bridge::new(&pipe, || Ok(std::io::sink()), drop)?;
 //! // Data received on the channel goes to the connected pipe client.
 //! if let Err(e) = bridge.send(b"hello") {
 //!     assert!(e.is_not_connected());
