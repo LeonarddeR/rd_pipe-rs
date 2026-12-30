@@ -59,8 +59,8 @@ pub fn pipe_name(channel: &str, id: usize) -> String {
 }
 
 /// Writer queue handle held in the bridge's slot. The counters track queued
-/// (not in-flight) payload; they die with the connection. `sender` must remain the only sender: dropping the slot is
-/// what ends the writer's `recv` loop.
+/// (not in-flight) payload; they die with the connection. `sender` must remain
+/// the only sender: dropping the slot is what ends the writer's `recv` loop.
 #[derive(Debug)]
 struct WriterQueue {
 	sender: Sender<Vec<u8>>,
@@ -68,17 +68,15 @@ struct WriterQueue {
 	queued_chunks: Arc<AtomicUsize>,
 }
 
-/// Joins the writer thread and logs its panic. Returns whether it panicked.
-fn join_writer(writer_thread: thread::JoinHandle<()>) -> bool {
-	let Err(e) = writer_thread.join() else {
-		return false;
-	};
-	event!(
-		name: "pump.writer.panic", Level::ERROR,
-		exception.message = ?panic_message(&*e),
-		"pipe writer thread panicked: {{exception.message}}"
-	);
-	true
+/// Joins the writer thread and logs its panic.
+fn join_writer(writer_thread: thread::JoinHandle<()>) {
+	if let Err(e) = writer_thread.join() {
+		event!(
+			name: "pump.writer.panic", Level::ERROR,
+			exception.message = ?panic_message(&*e),
+			"pipe writer thread panicked: {{exception.message}}"
+		);
+	}
 }
 
 /// The message of a thread's panic payload.
@@ -708,21 +706,20 @@ fn pump_reads<W: Write>(
 			}
 			PipeIo::Done(n) => {
 				event!(name: "pump.read.success", Level::TRACE, pipe.bytes = n, "read {{pipe.bytes}} bytes from pipe");
-				match channel.write_all(&buf[..n as usize]).and_then(|()| channel.flush()) {
-					Ok(()) => event!(
-						name: "channel.write.success", Level::TRACE,
-						channel.bytes = n,
-						"wrote {{channel.bytes}} bytes to channel"
-					),
-					Err(e) => {
+				channel.write_all(&buf[..n as usize]).and_then(|()| channel.flush()).inspect_err(
+					|e| {
 						event!(
 							name: "channel.write.failure", Level::ERROR,
 							error.message = %e,
 							"writing to channel failed: {{error.message}}"
 						);
-						return Err(e);
-					}
-				}
+					},
+				)?;
+				event!(
+					name: "channel.write.success", Level::TRACE,
+					channel.bytes = n,
+					"wrote {{channel.bytes}} bytes to channel"
+				);
 			}
 			PipeIo::Shutdown => {
 				event!(name: "pump.read.shutdown", Level::TRACE, "shutdown inside pipe read loop");
@@ -883,7 +880,7 @@ mod tests {
 	#[test]
 	fn writer_panic_logs_on_one_line() {
 		let writer = thread::spawn(|| panic!("first line\nsecond line"));
-		let logs = crate::test_log::capture_logs(|| assert!(join_writer(writer)));
+		let logs = crate::test_log::capture_logs(|| join_writer(writer));
 		assert_eq!(logs.lines().count(), 1, "panic record split across lines:\n{logs}");
 	}
 

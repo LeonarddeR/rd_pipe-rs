@@ -7,7 +7,7 @@ use common::{DEADLINE, Sink, wait_until};
 use rd_pipe_core::{Bridge, pipe_name};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 fn connect_client(pipe: &str) -> File {
@@ -19,6 +19,14 @@ fn connect_client(pipe: &str) -> File {
 			Err(_) => std::thread::sleep(Duration::from_millis(10)),
 		}
 	}
+}
+
+/// Waits for the bridge to close the channel once, then checks that the pipe is gone.
+fn assert_channel_closed_and_pipe_gone(sink: &Sink, pipe: &str) {
+	assert!(wait_until(|| sink.is_released()), "the bridge still holds the channel");
+	assert_eq!(sink.closes(), 1);
+	let gone = File::open(pipe).expect_err("the pipe still exists");
+	assert_eq!(gone.kind(), io::ErrorKind::NotFound, "unexpected error: {gone}");
 }
 
 #[test]
@@ -56,7 +64,7 @@ fn data_flows_both_ways_until_the_client_disconnects() {
 
 	bridge.send(b"to client").expect("send");
 	let mut reader = client.try_clone().expect("client handle");
-	let (read_tx, read_rx) = std::sync::mpsc::channel();
+	let (read_tx, read_rx) = mpsc::channel();
 	std::thread::spawn(move || {
 		let mut buf = [0u8; 9];
 		let _ = read_tx.send(reader.read_exact(&mut buf).map(|()| buf));
@@ -65,11 +73,8 @@ fn data_flows_both_ways_until_the_client_disconnects() {
 	assert_eq!(&buf, b"to client");
 
 	drop(client);
-	assert!(wait_until(|| sink.is_released()), "the bridge still holds the channel");
-	assert_eq!(sink.closes(), 1);
+	assert_channel_closed_and_pipe_gone(&sink, &pipe);
 	assert_eq!(sink.bytes(), b"to channel");
-	let gone = File::open(&pipe).expect_err("the pipe still exists");
-	assert_eq!(gone.kind(), io::ErrorKind::NotFound, "unexpected error: {gone}");
 }
 
 #[test]
@@ -90,10 +95,7 @@ fn client_gone_before_accept_closes_channel() {
 	)
 	.expect("bridge");
 
-	assert!(wait_until(|| sink.is_released()), "the bridge still holds the channel");
-	assert_eq!(sink.closes(), 1);
-	let gone = File::open(&pipe).expect_err("the pipe still exists");
-	assert_eq!(gone.kind(), io::ErrorKind::NotFound, "unexpected error: {gone}");
+	assert_channel_closed_and_pipe_gone(&sink, &pipe);
 }
 
 #[test]
@@ -115,64 +117,55 @@ fn buffered_channel_writer_is_flushed() {
 	assert!(wait_until(|| sink.bytes() == b"up"), "got {:?}", sink.bytes());
 }
 
-/// Channel writer that records each write and blocks in the first one until released.
-struct BlockingWriter {
-	writes: Sender<Vec<u8>>,
-	release: Option<Receiver<()>>,
-}
-
-impl Write for BlockingWriter {
-	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-		self.writes.send(buf.to_vec()).map_err(io::Error::other)?;
-		if let Some(release) = self.release.take() {
-			release.recv().map_err(io::Error::other)?;
-		}
-		Ok(buf.len())
-	}
-
-	fn flush(&mut self) -> io::Result<()> {
-		Ok(())
-	}
-}
-
 #[test]
 fn each_client_write_is_one_channel_write() {
 	let pipe = pipe_name("core_messages", std::process::id() as usize);
-	let (writes_tx, writes) = mpsc::channel();
-	let (release, release_rx) = mpsc::channel();
+	let sink = Sink::default();
+	let (client_tx, client_rx) = mpsc::channel();
 	let _bridge = Bridge::new(
 		&pipe,
-		move || Ok(BlockingWriter { writes: writes_tx, release: Some(release_rx) }),
-		drop,
+		{
+			let sink = sink.clone();
+			let pipe = pipe.clone();
+			move || {
+				// Both messages wait in the pipe before the bridge reads.
+				let mut client = connect_client(&pipe);
+				client.write_all(b"one")?;
+				client.write_all(b"two")?;
+				client_tx.send(client).map_err(io::Error::other)?;
+				Ok(sink)
+			}
+		},
+		Sink::close,
 	)
 	.expect("bridge");
 
-	let mut client = connect_client(&pipe);
-	client.write_all(b"zero").expect("client write");
-	// The bridge blocks in its first channel write, so both messages wait in the pipe.
-	assert_eq!(writes.recv_timeout(DEADLINE).expect("first channel write"), b"zero");
-	client.write_all(b"one").expect("client write");
-	client.write_all(b"two").expect("client write");
-	release.send(()).expect("release");
-
-	assert_eq!(writes.recv_timeout(DEADLINE).expect("second channel write"), b"one");
-	assert_eq!(writes.recv_timeout(DEADLINE).expect("third channel write"), b"two");
+	let _client = client_rx.recv_timeout(DEADLINE).expect("client");
+	assert!(wait_until(|| sink.writes() == [b"one", b"two"]), "got {:?}", sink.writes());
 }
 
 #[test]
 fn message_larger_than_the_read_buffer_is_one_channel_write() {
 	let pipe = pipe_name("core_large_message", std::process::id() as usize);
-	let (writes_tx, writes) = mpsc::channel();
-	let _bridge =
-		Bridge::new(&pipe, move || Ok(BlockingWriter { writes: writes_tx, release: None }), drop)
-			.expect("bridge");
+	let sink = Sink::default();
+	let _bridge = Bridge::new(
+		&pipe,
+		{
+			let sink = sink.clone();
+			move || Ok(sink)
+		},
+		Sink::close,
+	)
+	.expect("bridge");
 
 	let mut client = connect_client(&pipe);
 	let message: Vec<u8> = (0..150_000u32).map(|i| u8::try_from(i % 251).unwrap()).collect();
 	client.write_all(&message).expect("client write");
 	client.write_all(b"after").expect("client write");
-
-	let first = writes.recv_timeout(DEADLINE).expect("first channel write");
-	assert!(first == message, "the first channel write has {} bytes", first.len());
-	assert_eq!(writes.recv_timeout(DEADLINE).expect("second channel write"), b"after");
+	let expected = [message, b"after".to_vec()];
+	assert!(
+		wait_until(|| sink.writes() == expected),
+		"got writes of {:?} bytes",
+		sink.writes().iter().map(Vec::len).collect::<Vec<_>>()
+	);
 }

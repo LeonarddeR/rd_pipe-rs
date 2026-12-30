@@ -166,10 +166,6 @@ impl FakeChannelState {
 	pub fn snapshot_writes(&self) -> Vec<Vec<u8>> {
 		self.writes.lock().clone()
 	}
-
-	pub fn flat_writes(&self) -> Vec<u8> {
-		self.writes.lock().iter().flatten().copied().collect()
-	}
 }
 
 /// Fake `IWTSVirtualChannel` that captures every `Write` payload. The first

@@ -8,16 +8,20 @@ use std::time::{Duration, Instant};
 
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
-/// Channel side of a bridge: records every byte written to it and counts its closes.
+/// Channel side of a bridge: records every write to it and counts its closes.
 #[derive(Clone, Default)]
 pub struct Sink {
-	bytes: Arc<Mutex<Vec<u8>>>,
+	writes: Arc<Mutex<Vec<Vec<u8>>>>,
 	closes: Arc<AtomicUsize>,
 }
 
 impl Sink {
+	pub fn writes(&self) -> Vec<Vec<u8>> {
+		self.writes.lock().unwrap().clone()
+	}
+
 	pub fn bytes(&self) -> Vec<u8> {
-		self.bytes.lock().unwrap().clone()
+		self.writes().concat()
 	}
 
 	/// Closes the channel.
@@ -31,13 +35,13 @@ impl Sink {
 
 	/// Whether every other clone has been dropped.
 	pub fn is_released(&self) -> bool {
-		Arc::strong_count(&self.bytes) == 1
+		Arc::strong_count(&self.writes) == 1
 	}
 }
 
 impl Write for Sink {
 	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-		self.bytes.lock().unwrap().extend_from_slice(buf);
+		self.writes.lock().unwrap().push(buf.to_vec());
 		Ok(buf.len())
 	}
 
