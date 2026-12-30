@@ -644,14 +644,14 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rd_pipe_bindgen"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "windows-bindgen",
 ]
 
 [[package]]
 name = "rd_pipe_core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "parking_lot 0.13.0",
  "tracing",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "rd_pipe_ffi"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "ironrdp-dvc",
  "ironrdp-dvc-com-plugin",
