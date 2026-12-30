@@ -250,8 +250,8 @@ impl Pipe {
 /// [`Bridge::new`] creates the pipe instance and starts a pump thread that
 /// serves one pipe client. Each message the client writes goes to the channel
 /// writer; data passed to [`Bridge::send`] goes to the client. When the client
-/// is gone while the channel is open, the bridge closes the pipe instance and
-/// then the channel.
+/// is gone or a channel write fails while the channel is open, the bridge
+/// closes the pipe instance and then the channel.
 ///
 /// The pipe instance is owned by the pump and writer threads, not by the
 /// bridge, so it closes as soon as those threads exit. After
@@ -275,9 +275,9 @@ impl Bridge {
 	/// `new` returns once the pump has its writer.
 	///
 	/// `close` closes the channel. It receives the channel writer and runs at
-	/// most once, on the pump thread, when the client is gone while the channel
-	/// is open. The pipe instance is closed by then, and `close` may call
-	/// [`Bridge::close`].
+	/// most once, on the pump thread, when the client is gone or a channel write
+	/// failed while the channel is open. The pipe instance is closed by then,
+	/// and `close` may call [`Bridge::close`].
 	///
 	/// # Errors
 	///
@@ -505,11 +505,11 @@ fn create_pipe_instance(addr: &str, sddl: &str) -> Result<OwnedHandle> {
 
 /// Serves one pipe client for one channel. Runs on a dedicated thread; owns
 /// the pipe instance (shared with the writer thread). When the client is gone
-/// while the channel is open, the pump closes the instance and passes the
-/// channel writer to `close`. On channel close (shutdown) the pump returns
-/// without disconnecting: the last handle references drop, the instance
-/// closes, and a still-connected client observes a graceful end-of-pipe
-/// rather than a forced disconnect.
+/// or a channel write failed while the channel is open, the pump closes the
+/// instance and passes the channel writer to `close`. On channel close
+/// (shutdown) the pump returns without disconnecting: the last handle
+/// references drop, the instance closes, and a still-connected client observes
+/// a graceful end-of-pipe rather than a forced disconnect.
 #[instrument(skip_all, fields(pipe.name = %addr))]
 #[expect(
 	clippy::needless_pass_by_value,
@@ -552,17 +552,18 @@ fn run_pipe_pump<W, F, C>(
 	drop(ready);
 	if accept_client(&pipe, &shutdown, &op_event) {
 		serve_client(&pipe, &writer_slot, &mut channel, &shutdown, &op_event, &addr);
-		// Closes the pipe instance.
-		drop(pipe);
-		if !shutdown.is_signalled() {
-			event!(name: "pump.channel.close", Level::DEBUG, "pipe client gone, closing channel");
-			close(channel);
-		}
+	}
+	// Closes the pipe instance.
+	drop(pipe);
+	if !shutdown.is_signalled() {
+		event!(name: "pump.channel.close", Level::DEBUG, "pipe instance closed, closing channel");
+		close(channel);
 	}
 	event!(name: "pump.run.exit", Level::TRACE, "pipe pump exiting");
 }
 
-/// Waits for the pipe client, retrying failed accepts. Returns false on shutdown.
+/// Waits for the pipe client, retrying failed accepts. Returns false on shutdown
+/// or when the client is already gone.
 fn accept_client(pipe: &Pipe, shutdown: &Shutdown, op_event: &OwnedHandle) -> bool {
 	while !shutdown.is_signalled() {
 		event!(name: "pump.accept.start", Level::TRACE, "waiting for pipe client");
@@ -573,6 +574,10 @@ fn accept_client(pipe: &Pipe, shutdown: &Shutdown, op_event: &OwnedHandle) -> bo
 			}
 			PipeIo::Shutdown => {
 				event!(name: "pump.accept.shutdown", Level::TRACE, "shutdown while waiting for pipe client");
+				return false;
+			}
+			PipeIo::Failed(e) if e.code() == WIN32_ERROR(ERROR_NO_DATA as u32).into() => {
+				event!(name: "pump.accept.client_closed", Level::INFO, "pipe closed by client before accept");
 				return false;
 			}
 			PipeIo::Failed(e) => {
@@ -592,8 +597,9 @@ fn accept_client(pipe: &Pipe, shutdown: &Shutdown, op_event: &OwnedHandle) -> bo
 	false
 }
 
-/// Bridges the connected pipe client to `channel` until the client is gone or
-/// the channel closes. The writer thread has exited on return.
+/// Bridges the connected pipe client to `channel` until the client is gone, a
+/// channel write fails or the channel closes. The writer thread has exited on
+/// return.
 fn serve_client<W: Write>(
 	pipe: &Arc<Pipe>,
 	writer_slot: &Mutex<Option<WriterQueue>>,
@@ -650,9 +656,9 @@ fn serve_client<W: Write>(
 		}
 	};
 
-	pump_reads(pipe, channel, shutdown, op_event);
+	let channel_failed = pump_reads(pipe, channel, shutdown, op_event).is_err();
 
-	let graceful = shutdown.is_signalled();
+	let graceful = channel_failed || shutdown.is_signalled();
 	// The slot holds the only sender; taking it here, before any wait on
 	// the writer, is what lets the writer's recv loop end.
 	writer_slot.lock().take();
@@ -670,8 +676,13 @@ fn serve_client<W: Write>(
 }
 
 /// Forwards what the pipe client writes to `channel` until the client is gone
-/// or the channel closes. A failed channel write signals `shutdown`.
-fn pump_reads<W: Write>(pipe: &Pipe, channel: &mut W, shutdown: &Shutdown, op_event: &OwnedHandle) {
+/// or the channel closes. Returns the error of a failed channel write.
+fn pump_reads<W: Write>(
+	pipe: &Pipe,
+	channel: &mut W,
+	shutdown: &Shutdown,
+	op_event: &OwnedHandle,
+) -> io::Result<()> {
 	let mut buf = vec![0u8; PIPE_BUFFER_SIZE as usize];
 	event!(name: "pump.read.start", Level::TRACE, "starting pipe read loop");
 	while !shutdown.is_signalled() {
@@ -693,7 +704,7 @@ fn pump_reads<W: Write>(pipe: &Pipe, channel: &mut W, shutdown: &Shutdown, op_ev
 							error.message = %e,
 							"writing to channel failed: {{error.message}}"
 						);
-						shutdown.signal();
+						return Err(e);
 					}
 				}
 			}
@@ -718,6 +729,7 @@ fn pump_reads<W: Write>(pipe: &Pipe, channel: &mut W, shutdown: &Shutdown, op_ev
 			}
 		}
 	}
+	Ok(())
 }
 
 /// Signals a `Shutdown` when dropped; covers panic and early-return exits.

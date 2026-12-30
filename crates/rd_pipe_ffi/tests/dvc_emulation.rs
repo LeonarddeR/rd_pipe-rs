@@ -505,7 +505,7 @@ fn many_small_chunks_below_budget_not_disconnected() {
 
 /// A channel whose `Write` starts failing (transport died before `OnClose`)
 /// must tear down like a close: the connected client observes a graceful
-/// end-of-pipe, not a forced disconnect.
+/// end-of-pipe, not a forced disconnect. The plugin then closes the channel.
 #[test]
 #[serial]
 fn channel_write_failure_closes_pipe_gracefully() {
@@ -522,6 +522,8 @@ fn channel_write_failure_closes_pipe_gracefully() {
 		.expect_err("expected end-of-pipe");
 	assert_ne!(err.raw_os_error(), Some(233), "client saw a forced disconnect: {err:?}");
 	assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "expected graceful EOF, got {err:?}");
+	drop(client);
+	fx.assert_channel_closed_and_pipe_gone();
 }
 
 /// Regression test for issue #57: `OnClose` must terminate the reader

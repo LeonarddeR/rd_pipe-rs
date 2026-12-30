@@ -73,6 +73,30 @@ fn data_flows_both_ways_until_the_client_disconnects() {
 }
 
 #[test]
+fn client_gone_before_accept_closes_channel() {
+	let pipe = pipe_name("core_early_disconnect", std::process::id() as usize);
+	let sink = Sink::default();
+	let _bridge = Bridge::new(
+		&pipe,
+		{
+			let sink = sink.clone();
+			let pipe = pipe.clone();
+			move || {
+				drop(connect_client(&pipe));
+				Ok(sink)
+			}
+		},
+		Sink::close,
+	)
+	.expect("bridge");
+
+	assert!(wait_until(|| sink.is_released()), "the bridge still holds the channel");
+	assert_eq!(sink.closes(), 1);
+	let gone = File::open(&pipe).expect_err("the pipe still exists");
+	assert_eq!(gone.kind(), io::ErrorKind::NotFound, "unexpected error: {gone}");
+}
+
+#[test]
 fn buffered_channel_writer_is_flushed() {
 	let pipe = pipe_name("core_buffered", std::process::id() as usize);
 	let sink = Sink::default();
